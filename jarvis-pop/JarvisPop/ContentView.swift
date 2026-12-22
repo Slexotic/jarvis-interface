@@ -5,7 +5,7 @@ struct ContentView: View {
     @StateObject private var engine = JarvisEngine()
     @State private var showSettings = false
     @State private var apiKey = ""
-    @AppStorage("model") private var model = "qwen/qwen3.8-max:free"
+    @AppStorage("model") private var model = "qwen/qwen3.7-flash:free"
 
     var body: some View {
         ZStack {

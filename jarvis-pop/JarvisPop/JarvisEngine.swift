@@ -133,19 +133,28 @@ final class JarvisEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let lower = transcript.lowercased()
         switch state {
         case .waiting:
-            if lower.contains("hey jarvis") || lower.contains("jarvis") {
-                state = .awake
-                heard = ""
+            if lower.contains("jarvis") {
                 task?.cancel()
-                speak("Yes, sir?") { [weak self] in
-                    guard let self, self.state == .awake else { return }
-                    self.startRecognition() // fresh task to capture the command
-                    self.armSilenceTimer(seconds: 6)
+                let after = lower.components(separatedBy: "jarvis").last?
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?")) ?? ""
+                if after.split(separator: " ").count >= 3 {
+                    // Command in the same breath: answer straight away, no ack delay.
+                    heard = after
+                    state = .awake
+                    Task { await self.askBrain(after) }
+                } else {
+                    state = .awake
+                    heard = ""
+                    speak("Yes, sir?") { [weak self] in
+                        guard let self, self.state == .awake else { return }
+                        self.startRecognition() // fresh task to capture the command
+                        self.armSilenceTimer(seconds: 6)
+                    }
                 }
             }
         case .awake:
             heard = transcript
-            armSilenceTimer(seconds: isFinal ? 0.4 : 1.4)
+            armSilenceTimer(seconds: isFinal ? 0.25 : 0.8)
         default:
             break
         }
@@ -180,15 +189,16 @@ final class JarvisEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             }
             return
         }
-        let model = UserDefaults.standard.string(forKey: "model") ?? "qwen/qwen3.8-max:free"
+        let model = UserDefaults.standard.string(forKey: "model") ?? "qwen/qwen3.7-flash:free"
         var req = URLRequest(url: URL(string: "https://api.xkiro.com/v1/chat/completions")!)
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "model": model,
+            "max_tokens": 180,
             "messages": [
-                ["role": "system", "content": "You are Jarvis from Iron Man: calm, polished, precise, understated, dry-witted British AI butler. Address the user as sir or Mister Exotic. Keep spoken replies short."],
+                ["role": "system", "content": "You are Jarvis from Iron Man: calm, polished, precise, understated, dry-witted British AI butler. Address the user as sir or Mister Exotic. Keep spoken replies to one or two short sentences."],
                 ["role": "user", "content": command],
             ],
         ]
@@ -215,7 +225,7 @@ final class JarvisEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         afterSpeaking = then
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
-        utterance.rate = 0.48
+        utterance.rate = 0.52
         synth.speak(utterance)
     }
 
