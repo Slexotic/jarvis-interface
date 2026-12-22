@@ -109,7 +109,11 @@ final class JarvisEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                                 isFinal: result.isFinal)
                 }
                 if error != nil, self.state == .waiting {
-                    self.startRecognition()
+                    // Delay avoids a tight restart loop if recognition is unavailable.
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        if self.state == .waiting { self.startRecognition() }
+                    }
                 }
             }
         }
@@ -213,6 +217,11 @@ final class JarvisEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
         utterance.rate = 0.48
         synth.speak(utterance)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                                       didCancel utterance: AVSpeechUtterance) {
+        speechSynthesizer(synthesizer, didFinish: utterance)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,

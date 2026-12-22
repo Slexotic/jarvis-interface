@@ -32,7 +32,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 14) {
                     Button(engine.state == .off ? "Start listening" : "Stop") {
-                        engine.state == .off ? engine.start() : engine.stop()
+                        if engine.state == .off { engine.start() } else { engine.stop() }
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Float in corner") { PiPController.shared.start(engine: engine) }
@@ -54,7 +54,7 @@ struct ContentView: View {
                 Section("Brain (free xKiro model)") {
                     SecureField("xKiro API key", text: $apiKey)
                     TextField("Model", text: $model)
-                    Button("Save key") { Keychain.save(apiKey, for: "xkiro-key") }
+                    Button("Save key") { if !apiKey.isEmpty { Keychain.save(apiKey, for: "xkiro-key") } }
                 }
                 Section {
                     Text("The key stays in this iPhone's Keychain. Free models only unless you approve spend.")
@@ -106,7 +106,8 @@ final class PiPController: NSObject, AVPictureInPictureControllerDelegate {
     private var sourceView: UIView?
 
     @MainActor func start(engine: JarvisEngine) {
-        guard AVPictureInPictureController.isPictureInPictureSupported(),
+        guard controller?.isPictureInPictureActive != true,
+              AVPictureInPictureController.isPictureInPictureSupported(),
               let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               let window = scene.windows.first else { return }
 
@@ -114,10 +115,13 @@ final class PiPController: NSObject, AVPictureInPictureControllerDelegate {
         let pipVC = AVPictureInPictureVideoCallViewController()
         pipVC.preferredContentSize = CGSize(width: 118, height: 118) // small, top corner
         host.view.frame = CGRect(x: 0, y: 0, width: 118, height: 118)
+        pipVC.addChild(host)
         pipVC.view.addSubview(host.view)
+        host.didMove(toParent: pipVC)
 
         // Invisible anchor view in the app window for the PiP source.
-        let anchor = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let anchor = UIView(frame: CGRect(x: window.bounds.width - 118, y: 54, width: 118, height: 118))
+        anchor.alpha = 0.02
         window.addSubview(anchor)
         sourceView = anchor
 

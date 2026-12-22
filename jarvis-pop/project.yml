@@ -13,7 +13,6 @@ targets:
       path: JarvisPop/Info.plist
       properties:
         CFBundleDisplayName: Jarvis
-        UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
