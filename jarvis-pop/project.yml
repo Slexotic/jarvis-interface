@@ -1,0 +1,30 @@
+name: JarvisPop
+options:
+  bundleIdPrefix: com.exotic
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  JarvisPop:
+    type: application
+    platform: iOS
+    sources:
+      - JarvisPop
+    info:
+      path: JarvisPop/Info.plist
+      properties:
+        CFBundleDisplayName: Jarvis
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: Jarvis listens for "Hey Jarvis" after you tap Start listening.
+        NSSpeechRecognitionUsageDescription: Jarvis turns your speech into text on this iPhone.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exotic.jarvispop
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
