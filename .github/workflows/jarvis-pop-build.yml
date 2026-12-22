@@ -1,0 +1,13 @@
+name: Jarvis Pop
+on: push
+jobs:
+  build:
+      runs-on: macos-14
+          steps:
+            - uses: actions/checkout@v4
+                    - run: bash jarvis-pop/build.sh
+                    - uses: actions/upload-artifact@v4
+                      with:
+                        name: JarvisPop-unsigned
+                                  path: jarvis-pop/JarvisPop-unsigned.ipa
+                        
