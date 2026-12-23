@@ -44,11 +44,9 @@ struct ContentView: View {
                 .padding(.bottom, 28)
             }
         }
-        .onAppear {
-            // Orb floats into the corner as soon as listening starts, so it is
-            // already there on the Home Screen / in other apps at wake time.
-            engine.onReady = { PiPController.shared.start(engine: engine) }
-        }
+        // Invisible by default (Mister Exotic, 2026-12-22): listening runs in
+        // the background with nothing on screen. Orb floats only if he taps
+        // "Float in corner".
         .sheet(isPresented: $showSettings) {
             Form {
                 Section("Brain (free xKiro model)") {
