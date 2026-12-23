@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-echo "Jarvis Pop build"
+echo "Jarvis Pop build v3"
 brew install xcodegen
 base64 -D -i JarvisPop/jarvis-orb.png.b64 -o JarvisPop/jarvis-orb.png
 mkdir -p JarvisPop/Assets.xcassets/AppIcon.appiconset
