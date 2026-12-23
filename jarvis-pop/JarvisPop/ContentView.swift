@@ -113,10 +113,16 @@ final class PiPController: NSObject, AVPictureInPictureControllerDelegate {
 
         let host = UIHostingController(rootView: OrbView(engine: engine))
         let pipVC = AVPictureInPictureVideoCallViewController()
-        pipVC.preferredContentSize = CGSize(width: 118, height: 118) // small, top corner
-        host.view.frame = CGRect(x: 0, y: 0, width: 118, height: 118)
+        pipVC.preferredContentSize = CGSize(width: 100, height: 100) // small, top corner
         pipVC.addChild(host)
         pipVC.view.addSubview(host.view)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: pipVC.view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: pipVC.view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: pipVC.view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: pipVC.view.bottomAnchor),
+        ])
         host.didMove(toParent: pipVC)
 
         // Invisible anchor view in the app window for the PiP source.
@@ -140,12 +146,16 @@ final class PiPController: NSObject, AVPictureInPictureControllerDelegate {
 struct OrbView: View {
     @ObservedObject var engine: JarvisEngine
     var body: some View {
-        ZStack {
-            Color.black
-            JarvisCore(active: engine.state != .off,
-                       excited: engine.state == .awake || engine.state == .speaking
-                                || engine.state == .thinking)
-                .frame(width: 104, height: 104)
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                JarvisCore(active: engine.state != .off,
+                           excited: engine.state == .awake || engine.state == .speaking
+                                    || engine.state == .thinking)
+                    .frame(width: min(geo.size.width, geo.size.height),
+                           height: min(geo.size.width, geo.size.height))
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 }
