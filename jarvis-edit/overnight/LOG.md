@@ -3151,3 +3151,11 @@ Deferred: restore validate-first, matte source visible warning, preset sample wa
 - 1333. Transport compact: spacing 6->2, padding 8->4, play icon 42->36, buttons 38pt.
 - 1334. Timeline compact: layer rows 46->40, ruler 44->30, song row 44->38, toolbar/zoom 38pt, bottom spacer 30->18, toolbar spacing 14->10. PanelHeader padding 5->3, tab bar 8->5.
 - 1335. Panels spacing 10/14->7/9, card padding 14/18->10/12, stack spacing 16/18->10/12. Net: ~110pt more panel/workspace height on iPhone 12. AE look/features unchanged.
+- Morning push 2026-12-25: commit b8d25cf82d7e2e3f153ee38d357438f2dd8ecf55 to jarvis-edit (23 files incl wrapper; binary icon + nested .github excluded). CI run 51811303421 queued (build15+build26) at 16:14Z; unauthenticated API then 403 rate-limited, polling stopped. Artifact download requires signed-in browser. Install ONLY from fully green run; verify logs/screenshot/Assets.car/Info.plist before replacing AE-unsigned.ipa.
+
+### Cycles 1336-1338 — silent-failure sweep slices (local, after layout push)
+- 1336. Diamond add within 20ms of existing keyframe now reports "keyframe already at Xs" (transform + effect), not false "set".
+- 1337. Dip/Fade In-Out add seeks to layer start like start-anchored effects.
+- 1338. LUT row caption from lutParseable: loaded / unreadable / missing, orange when bad.
+- Deferred from sweep: adjustment-no-effect banner, Null eye/guide signpost, opacity-0 banner, missing-media panel captions, trim-at-limit status, secondary-at-identity caption, disabled-reason hints bundle.
+- 1339. CI run 51811303421 both jobs cancelled (runner capacity, never compiled). Run 51812890940 (4ae203d) build26 failed: Tests/main.swift:1153 ambiguous .nan in CGSize — fixed to CGFloat.nan. Re-push incl 1336-1338.

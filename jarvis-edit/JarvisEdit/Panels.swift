@@ -2420,7 +2420,15 @@ struct EffectControlsPanel: View {
                     .opacity(effect.enabled ? 1 : 0.45)
                     .accessibilityLabel("Effect \(index + 1) \(effect.fileName == nil ? "Import" : "Replace") .cube LUT")
                     if effect.fileName != nil {
-                        Text("LUT loaded").font(.caption).foregroundColor(JETheme.textDim)
+                        let lutState = effect.fileName.map {
+                            CompositionBuilder.lutParseable(url: store.mediaURL($0))
+                        } ?? nil
+                        Text(lutState == true ? "LUT loaded"
+                             : lutState == false ? "LUT unreadable — replace it"
+                             : "LUT missing — re-import it")
+                            .font(.caption)
+                            .foregroundColor(lutState == true
+                                             ? JETheme.textDim : .orange)
                         Button("Remove", role: .destructive) {
                             lutGeneration = UUID()  // cancel pending check
                             store.flushUndoStep()
