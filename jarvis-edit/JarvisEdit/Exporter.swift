@@ -12,6 +12,16 @@ final class Exporter: ObservableObject {
 
     private var session: AVAssetExportSession?
     private var timer: Timer?
+    private var lastProgress: Float = 0
+    private var lastProgressAt = Date()
+
+    /// Project changed: any previous render no longer matches it.
+    func invalidate() {
+        guard !isExporting else { return }
+        exportedURL = nil
+        message = ""
+        progress = 0
+    }
 
     func export(project: JEProject, preset: String = AVAssetExportPresetHighestQuality,
                 mediaURL: @escaping (String) -> URL) {
@@ -45,9 +55,22 @@ final class Exporter: ObservableObject {
         exportedURL = nil
         message = "Rendering…"
 
+        lastProgress = 0
+        lastProgressAt = Date()
+        if !built.warnings.isEmpty {
+            message = "Rendering… (\(built.warnings.joined(separator: "; ")))"
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             guard let self, let s = self.session else { return }
             self.progress = Double(s.progress)
+            if s.progress > self.lastProgress + 0.001 {
+                self.lastProgress = s.progress
+                self.lastProgressAt = Date()
+            } else if Date().timeIntervalSince(self.lastProgressAt) > 120 {
+                // No progress for 2 minutes: fail instead of hanging forever.
+                s.cancelExport()
+                self.message = "Export stalled and was cancelled"
+            }
         }
         session.exportAsynchronously { [weak self] in
             DispatchQueue.main.async {
@@ -59,9 +82,14 @@ final class Exporter: ObservableObject {
                     self.progress = 1
                     self.exportedURL = out
                     self.message = "Export complete — no watermark"
+                    Self.pruneOldExports(keeping: out)
                 case .cancelled:
-                    self.message = "Export cancelled"
+                    try? FileManager.default.removeItem(at: out)
+                    if !self.message.contains("stalled") {
+                        self.message = "Export cancelled"
+                    }
                 default:
+                    try? FileManager.default.removeItem(at: out)
                     self.message = "Export failed: \(session.error?.localizedDescription ?? "unknown error")"
                 }
             }
@@ -87,6 +115,27 @@ final class Exporter: ObservableObject {
                         : "Save failed: \(error?.localizedDescription ?? "unknown")"
                 }
             }
+        }
+    }
+}
+
+
+extension Exporter {
+    /// Keep only the newest few renders; exports are big and storage is not.
+    static func pruneOldExports(keeping keep: URL, maxKeep: Int = 5) {
+        let dir = ProjectStore.exportsDir
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return }
+        let sorted = files.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            return a > b
+        }
+        for file in sorted.dropFirst(maxKeep) where file != keep {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 }

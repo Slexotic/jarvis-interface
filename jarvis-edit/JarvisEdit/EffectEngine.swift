@@ -51,7 +51,9 @@ enum EffectEngine {
             guard alpha > 0.001 else { return image }
             let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: CGFloat(alpha)))
                 .cropped(to: CGRect(origin: .zero, size: compSize))
-            return white.composited(over: image)
+            // Clip to the layer's own alpha: a flash on a text/PNG layer
+            // must not paint a full-frame white box.
+            return alphaMasked(white, over: image)
         case "directionalBlur":
             return filtered("CIMotionBlur", image,
                             ["inputRadius": effect.intensity,
@@ -79,7 +81,9 @@ enum EffectEngine {
             }
             shadow = shadow.transformed(by: CGAffineTransform(
                 translationX: effect.intensity * 0.6, y: -effect.intensity))
+            let pad = effect.intensity + effect.secondary + 4
             return image.composited(over: shadow)
+                .cropped(to: extent.insetBy(dx: -pad, dy: -pad))
         case "curves":
             let k = effect.intensity / 100 * 0.22
             return filtered("CIToneCurve", image, [
@@ -134,6 +138,18 @@ enum EffectEngine {
         }
     }
 
+    /// Composite `effectImage` over `image`, clipped to image's alpha.
+    private static func alphaMasked(_ effectImage: CIImage, over image: CIImage) -> CIImage {
+        guard let f = CIFilter(name: "CIBlendWithAlphaMask", parameters: [
+            kCIInputImageKey: effectImage,
+            kCIInputBackgroundImageKey: image,
+            kCIInputMaskImageKey: image
+        ]), let out = f.outputImage else {
+            return effectImage.composited(over: image)
+        }
+        return out
+    }
+
     // MARK: Chroma key (color-cube keying, cube cached per parameter set)
     private static var cubeCache: [String: Data] = [:]
     private static let cubeLock = NSLock()
@@ -141,7 +157,9 @@ enum EffectEngine {
     private static func chromaKey(_ image: CIImage, tolerance: Double,
                                   hueDegrees: Double) -> CIImage {
         let tol = min(max(tolerance, 0.01), 0.8)
-        let key = "\(Int(tol * 200))-\(Int(hueDegrees))"
+        // Coarse quantization: keyframed tolerance must not rebuild the
+        // 32^3 cube every frame.
+        let key = "\(Int(tol * 40))-\(Int(hueDegrees / 5))"
         cubeLock.lock()
         var data = cubeCache[key]
         cubeLock.unlock()
@@ -223,8 +241,9 @@ enum EffectEngine {
         n = n.cropped(to: CGRect(origin: .zero, size: compSize))
         n = filtered("CIColorControls", n,
                      ["inputBrightness": 0, "inputContrast": 1, "inputSaturation": 0])
-        return blend(n, over: image, mode: "overlay", opacity: amount * 0.55)
+        let grained = blend(n, over: image, mode: "overlay", opacity: amount * 0.55)
             .cropped(to: image.extent)
+        return alphaMasked(grained, over: image)
     }
 
     // MARK: Mask
@@ -259,7 +278,10 @@ enum EffectEngine {
                 .cropped(to: CGRect(origin: .zero, size: compSize))
         }
         if mask.feather > 0 {
-            maskImage = filtered("CIGaussianBlur", maskImage,
+            // Clamp edges before blurring so masks touching the frame edge
+            // don't darken at the border.
+            let clamped = filtered("CIAffineClamp", maskImage, [:])
+            maskImage = filtered("CIGaussianBlur", clamped,
                                  ["inputRadius": mask.feather])
                 .cropped(to: CGRect(origin: .zero, size: compSize))
         }

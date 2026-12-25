@@ -41,9 +41,6 @@ struct PanelHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 9))
-                    .foregroundColor(JETheme.textDim)
                 Text(title)
                     .font(.caption.bold())
                     .foregroundColor(.white)

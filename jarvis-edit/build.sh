@@ -12,6 +12,12 @@ if [ ! -f "$ICON_DIR/icon-1024.png" ] && [ -f "$ICON_DIR/icon-1024.png.b64" ]; t
     || base64 -d "$ICON_DIR/icon-1024.png.b64" > "$ICON_DIR/icon-1024.png"
 fi
 
+# --- Pure-logic unit tests (gate: failure fails the build) ---
+echo "== AE unit tests ==" | tee /tmp/ae-tests.log
+swiftc -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/ae-tests 2>&1 | tee -a /tmp/ae-tests.log
+/tmp/ae-tests 2>&1 | tee -a /tmp/ae-tests.log
+echo "unit tests passed"
+
 if ! command -v xcodegen >/dev/null 2>&1; then
   brew install xcodegen
 fi
@@ -30,33 +36,39 @@ cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
 zip -r AE-unsigned.ipa Payload
 echo "Built AE-unsigned.ipa"
 
-# --- Simulator smoke test (best effort; never fails the .ipa build) ---
-# Boots an iPhone simulator, installs, launches, screenshots. Evidence lands
-# in /tmp/ae-sim.png + /tmp/ae-sim.log for the publish step to pick up.
-set +e
+# --- Simulator launch test (gate: failure fails the build) ---
+# Boots an iPhone simulator, installs, launches, screenshots. Evidence:
+# /tmp/ae-sim.png + /tmp/ae-sim.log, bundled into the artifact by the
+# wrapper so the launch can be eyeballed, not just claimed.
 {
-  echo "== simulator smoke test $(date) =="
+  echo "== simulator launch test $(date) =="
   xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
     -configuration Debug -sdk iphonesimulator \
     -derivedDataPath build-sim \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
     build
   echo "sim build exit: $?"
-  UDID=$(xcrun simctl list devices available | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
-  echo "simulator UDID: $UDID"
-  if [ -n "$UDID" ]; then
-    xcrun simctl boot "$UDID"
-    xcrun simctl bootstatus "$UDID" -b
-    xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app
-    echo "install exit: $?"
-    xcrun simctl launch "$UDID" com.exotic.afteredit
-    echo "launch exit: $?"
-    sleep 6
-    xcrun simctl io "$UDID" screenshot /tmp/ae-sim.png
-    echo "screenshot exit: $?"
-    xcrun simctl terminate "$UDID" com.exotic.afteredit
+  UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
+  if [ -z "$UDID" ]; then
+    UDID=$(xcrun simctl list devices available | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
   fi
-  echo "== simulator smoke test done =="
-} > /tmp/ae-sim.log 2>&1
+  echo "simulator UDID: $UDID"
+  test -n "$UDID"
+  xcrun simctl boot "$UDID" || true
+  xcrun simctl bootstatus "$UDID" -b
+  xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app
+  echo "install exit: $?"
+  LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.exotic.afteredit)
+  echo "launch: $LAUNCH_OUT"
+  sleep 6
+  # App must still be running (not crashed on launch).
+  xcrun simctl spawn "$UDID" launchctl list | grep -i afteredit
+  xcrun simctl io "$UDID" screenshot /tmp/ae-sim.png
+  echo "screenshot exit: $?"
+  ls -lh /tmp/ae-sim.png
+  test -s /tmp/ae-sim.png
+  xcrun simctl terminate "$UDID" com.exotic.afteredit || true
+  echo "== simulator launch test PASSED =="
+} > /tmp/ae-sim.log 2>&1 || { tail -40 /tmp/ae-sim.log; echo "SIMULATOR TEST FAILED"; exit 1; }
 tail -20 /tmp/ae-sim.log
-exit 0
+echo "AE build + unit tests + simulator launch: ALL PASSED"

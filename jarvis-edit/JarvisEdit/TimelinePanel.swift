@@ -92,8 +92,8 @@ struct TimelinePanel: View {
                 }
                 toolButton("Split", "scissors") { store.splitSelectedAtPlayhead() }
                 toolButton("Duplicate", "plus.square.on.square") { store.duplicateSelected() }
-                toolButton("Front", "arrow.up") { store.moveSelected(front: true) }
-                toolButton("Back", "arrow.down") { store.moveSelected(front: false) }
+                toolButton("Bring to Front", "arrow.up") { store.moveSelected(front: true) }
+                toolButton("Send to Back", "arrow.down") { store.moveSelected(front: false) }
                 toolButton("Delete", "trash") { store.deleteSelected() }
                     .foregroundColor(.red.opacity(0.85))
             }
@@ -122,7 +122,7 @@ struct TimelinePanel: View {
             let frameStep = pxPerSecond / fps
             let totalSeconds = max(store.project.duration, 5) + 1
             // Frame ticks (only when they are far enough apart to read)
-            if frameStep >= 3 {
+            if frameStep >= 3 && totalSeconds * fps <= 6000 {
                 var f = 0
                 while Double(f) / fps <= totalSeconds {
                     let x = Double(f) / fps * pxPerSecond
@@ -136,7 +136,8 @@ struct TimelinePanel: View {
                 }
             }
             // Second labels + major ticks
-            for sec in 0...Int(totalSeconds) {
+            let labelStride = pxPerSecond < 20 ? 5 : (pxPerSecond < 35 ? 2 : 1)
+            for sec in stride(from: 0, through: Int(totalSeconds), by: labelStride) {
                 let x = CGFloat(sec) * pxPerSecond
                 var tick = Path()
                 tick.move(to: CGPoint(x: x, y: size.height))
@@ -191,7 +192,7 @@ struct TimelinePanel: View {
 
     private func layerRow(_ layer: JELayer) -> some View {
         let selected = store.selectedLayerID == layer.id
-        let width = max(28, CGFloat(layer.duration * pxPerSecond))
+        let width = max(72, CGFloat(layer.duration * pxPerSecond))
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: 46)
             HStack(spacing: 4) {
@@ -211,26 +212,22 @@ struct TimelinePanel: View {
                         .foregroundColor(.yellow)
                 }
                 Spacer(minLength: 0)
-                Button {
-                    store.updateLayer(layer.id) { $0.enabled.toggle() }
-                } label: {
+                Button { store.toggleEnabled(layer.id) } label: {
                     Image(systemName: layer.enabled ? "eye.fill" : "eye.slash")
                         .font(.caption2)
                 }
-                Button {
-                    store.updateLayer(layer.id) { $0.solo.toggle() }
-                } label: {
+                .accessibilityLabel(layer.enabled ? "Hide layer" : "Show layer")
+                Button { store.toggleSolo(layer.id) } label: {
                     Text("S").font(.caption2.bold())
                         .foregroundColor(layer.solo ? .yellow : .white.opacity(0.6))
                 }
-                Button {
-                    store.updateLayer(layer.id) { $0.locked.toggle() }
-                } label: {
+                .accessibilityLabel("Solo layer")
+                Button { store.toggleLocked(layer.id) } label: {
                     Image(systemName: layer.locked ? "lock.fill" : "lock.open")
                         .font(.caption2)
                         .foregroundColor(layer.locked ? .orange : .white.opacity(0.6))
                 }
-                keyframeDots(layer)
+                .accessibilityLabel(layer.locked ? "Unlock layer" : "Lock layer")
             }
             .padding(.horizontal, 20)
             .frame(width: width, height: 46)
@@ -241,6 +238,7 @@ struct TimelinePanel: View {
                             lineWidth: selected ? 2.5 : 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomLeading) { keyframeDots(layer) }
             .offset(x: CGFloat(layer.start * pxPerSecond))
             .gesture(moveGesture(layer))
             .onTapGesture { store.selectedLayerID = layer.id }
@@ -253,25 +251,33 @@ struct TimelinePanel: View {
     }
 
     private func keyframeDots(_ layer: JELayer) -> some View {
+        // Diamonds sit at their true time position from the clip's
+        // leading edge, in an overlay outside the content row.
         let times = Set(layer.keyframes.values.flatMap { $0.map { $0.time } })
-        return ZStack(alignment: .leading) {
+        return ZStack(alignment: .bottomLeading) {
             ForEach(Array(times).sorted(), id: \.self) { t in
                 Image(systemName: "diamond.fill")
                     .font(.system(size: 7))
                     .foregroundColor(.yellow)
-                    .offset(x: CGFloat(t * pxPerSecond) - 20)
+                    .offset(x: CGFloat(t * pxPerSecond) - 3, y: -2)
             }
         }
-        .frame(width: 1, height: 10)
+        .frame(width: 1, height: 10, alignment: .bottomLeading)
         .allowsHitTesting(false)
     }
+
+    @State private var audioDragOrigin: Double? = nil
 
     private func audioRow(_ audio: JEAudio) -> some View {
         let dur = max(0.2, min(audio.sourceDuration - audio.trimStart,
                                store.project.duration - audio.start))
         return ZStack(alignment: .leading) {
+            // Full-song waveform shifted by trim, clipped to the row, so
+            // peaks line up with the audio actually heard.
             WaveformView(peaks: waveformPeaks)
-                .frame(width: max(28, CGFloat(dur * pxPerSecond)), height: 34)
+                .frame(width: max(28, CGFloat(audio.sourceDuration * pxPerSecond)),
+                       height: 34)
+                .offset(x: -CGFloat(audio.trimStart * pxPerSecond))
             HStack(spacing: 4) {
                 Image(systemName: "music.note").font(.caption2)
                 Text(audio.name).font(.caption.bold()).lineLimit(1)
@@ -290,6 +296,18 @@ struct TimelinePanel: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .offset(x: CGFloat(audio.start * pxPerSecond))
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    // Drag the song to line its drop up with the edit.
+                    if audioDragOrigin == nil { audioDragOrigin = audio.start }
+                    let delta = Double(value.translation.width) / pxPerSecond
+                    let proposed = max(0, (audioDragOrigin ?? 0) + delta)
+                    store.project.audio?.start = store.snapped(
+                        proposed, threshold: 10 / pxPerSecond)
+                }
+                .onEnded { _ in audioDragOrigin = nil }
+        )
         .frame(width: contentWidth, height: 34, alignment: .leading)
     }
 
@@ -309,7 +327,7 @@ struct TimelinePanel: View {
                 guard !layer.locked else { return }
                 let o = origin(for: layer)
                 let delta = Double(value.translation.width) / pxPerSecond
-                let newStart = store.snapped(max(0, o.start + delta), excluding: layer.id)
+                let newStart = store.snapped(max(0, o.start + delta), excluding: layer.id, threshold: 10 / pxPerSecond)
                 store.updateLayer(layer.id) { $0.start = max(0, newStart) }
             }
             .onEnded { _ in dragOrigins[layer.id] = nil; dragKeyframeOrigins[layer.id] = nil }
@@ -335,20 +353,24 @@ struct TimelinePanel: View {
                             if left {
                                 // Trim head: start and source in-point move together.
                                 var d = store.snapped(o.start + delta,
-                                                      excluding: layer.id) - o.start
+                                                      excluding: layer.id,
+                                                      threshold: 10 / pxPerSecond) - o.start
                                 d = max(d, -o.start)
-                                d = max(d, -o.trim / max(l.speed, 0.01))
+                                if l.kind == .video {
+                                    d = max(d, -o.trim / max(l.speed, 0.01))
+                                }
                                 d = min(d, o.duration - 0.1)
                                 l.start = o.start + d
                                 l.duration = o.duration - d
-                                l.trimStart = o.trim + d * l.speed
+                                l.trimStart = l.kind == .video
+                                    ? o.trim + d * l.speed : o.trim
                                 // Keyframes stay glued to content.
                                 if let originKfs = dragKeyframeOrigins[layer.id] {
                                     var shifted: [String: [JEKeyframe]] = [:]
                                     for (key, kfs) in originKfs {
                                         shifted[key] = kfs.map { kf in
                                             var k = kf
-                                            k.time = max(0, kf.time - d)
+                                            k.time = kf.time - d
                                             return k
                                         }
                                     }
@@ -356,7 +378,8 @@ struct TimelinePanel: View {
                                 }
                             } else {
                                 let snappedEnd = store.snapped(o.start + o.duration + delta,
-                                                               excluding: layer.id)
+                                                               excluding: layer.id,
+                                                               threshold: 10 / pxPerSecond)
                                 var newDuration = max(0.1, snappedEnd - o.start)
                                 if l.kind == .video, l.sourceDuration > 0 {
                                     let maxDur = (l.sourceDuration - l.trimStart) / max(l.speed, 0.01)

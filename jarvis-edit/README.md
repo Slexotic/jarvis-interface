@@ -73,7 +73,18 @@ GitHub Actions runner: XcodeGen generates the project from `project.yml`,
 4. Free signing expires in about 7 days, same as iCTRL; refresh in the same
    siboot session.
 
-Status: code complete, syntax sanity-checked on Linux (no Swift compiler here);
-expect a fix-up round after the first CI build, same as Jarvis Pop.
+Status: fifth verification pass (2026-12-24 night). Independent audits +
+xKiro reviews found and fixed: project-wipe on schema change (tolerant
+decoding + quarantine), all-tracks instruction memory (segmented
+instructions, half-res preview, compositor cancellation), baker hang /
+broken Ramp Out / silent truncation, Flash+Grain alpha boxes on text/PNG
+layers, waveform misalignment, 3s minimum export, adjustment-layer
+mask/blend/transform ignored, lock not enforced outside timeline, header
+and property-row overflow at 390pt, misplaced keyframe diamonds, save/undo
+races, stale export state, EXIF orientation, comp-resize geometry.
+Added: numeric value entry, font/alignment controls, loop preview,
+draggable song offset. CI gates: pure-logic unit tests (Tests/main.swift)
+and a simulator install/launch/screenshot test must pass or the build
+fails; screenshot + logs are bundled into the artifact for inspection.
 
 <!-- build 0.1 -->

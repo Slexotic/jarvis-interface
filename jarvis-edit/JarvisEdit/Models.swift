@@ -44,6 +44,13 @@ enum TransformProperty: String, Codable, CaseIterable {
         case .opacity: return "Opacity %"
         }
     }
+    func range(compSize: CGSize) -> ClosedRange<Double> {
+        switch self {
+        case .positionX: return -compSize.width...(compSize.width * 2)
+        case .positionY: return -compSize.height...(compSize.height * 2)
+        default: return range
+        }
+    }
     var range: ClosedRange<Double> {
         switch self {
         case .anchorX, .anchorY: return 0...1
@@ -198,6 +205,8 @@ struct JELayer: Codable, Identifiable, Equatable {
     var parentID: UUID? = nil       // parenting: follow a null/other layer
     var motionBlur: Bool = false
     var letterSpacing: Double = 0
+    var fontName: String = "System Heavy"
+    var textAlignment: String = "center"   // left | center | right
     var textStrokeWidth: Double = 2
     var textShadow: Bool = true
     var muted: Bool = false
@@ -217,7 +226,8 @@ struct JELayer: Codable, Identifiable, Equatable {
         guard let kfs = keyframes[key], !kfs.isEmpty else {
             return fallback
         }
-        let sorted = kfs.sorted { $0.time < $1.time }
+        let sorted = zip(kfs, kfs.dropFirst()).allSatisfy { $0.time <= $1.time }
+            ? kfs : kfs.sorted { $0.time < $1.time }
         if t <= sorted[0].time { return sorted[0].value }
         if t >= sorted[sorted.count - 1].time { return sorted[sorted.count - 1].value }
         for i in 0..<(sorted.count - 1) {
@@ -277,7 +287,8 @@ struct JEProject: Codable, Equatable {
         let layerEnd = layers.map { $0.end }.max() ?? 0
         let audioEnd = audio.map { $0.start + max(0, $0.sourceDuration - $0.trimStart) } ?? 0
         // Song is trimmed to the comp; it must not extend it with black tail.
-        return layerEnd > 0 ? max(3, layerEnd) : max(3, audioEnd)
+        // No 3s floor when layers exist: a 1.5s edit must export 1.5s.
+        return layerEnd > 0 ? layerEnd : max(3, audioEnd)
     }
 }
 
@@ -385,4 +396,239 @@ enum EffectCatalog {
     }
     static let blendModes = ["normal", "multiply", "screen", "overlay", "softLight",
                              "hardLight", "lighten", "darken", "difference", "add", "subtract"]
+    static func blendModeLabel(_ mode: String) -> String {
+        switch mode {
+        case "softLight": return "Soft Light"
+        case "hardLight": return "Hard Light"
+        default: return mode.capitalized
+        }
+    }
+}
+
+
+// MARK: - Pure logic (unit-tested in CI via Tests/main.swift)
+
+enum TimeRemapCurve {
+    /// Maps output progress p (0...1) to source progress for bake modes.
+    static func mapped(mode: String, p: Double) -> Double {
+        let p = min(max(p, 0), 1)
+        switch mode {
+        case "reverse": return 1 - p
+        case "rampIn": return p * p * (3 - 2 * p) * 0.35 + pow(p, 2.4) * 0.65
+        case "rampOut":
+            let q = 1 - p
+            return 1 - (pow(q, 2.4) * 0.65 + q * q * (3 - 2 * q) * 0.35)
+        case "freeze": return 0
+        default: return p
+        }
+    }
+}
+
+extension JELayer {
+    /// Divide every keyframe track at layer-local time `local`.
+    /// Returns (first, second) keyframe dictionaries; second is rebased to 0
+    /// and the value at the split is pinned on both sides.
+    func splitKeyframes(atLocal local: Double)
+        -> (first: [String: [JEKeyframe]], second: [String: [JEKeyframe]]) {
+        var first: [String: [JEKeyframe]] = [:]
+        var second: [String: [JEKeyframe]] = [:]
+        for (key, kfs) in keyframes where !kfs.isEmpty {
+            let valueAtSplit = keyframedValue(key: key, fallback: kfs[0].value,
+                                              atLocalTime: local)
+            var firstKfs = kfs.filter { $0.time < local }
+            firstKfs.append(JEKeyframe(time: local, value: valueAtSplit, easing: .easyEase))
+            var secondKfs = [JEKeyframe(time: 0, value: valueAtSplit,
+                                        easing: kfs.last(where: { $0.time < local })?.easing ?? .easyEase)]
+            secondKfs += kfs.filter { $0.time > local }.map { kf in
+                var k = kf; k.id = UUID(); k.time -= local; return k
+            }
+            first[key] = firstKfs
+            second[key] = secondKfs
+        }
+        return (first, second)
+    }
+
+    /// Clamp corrupt/hand-edited values into safe ranges.
+    mutating func sanitize() {
+        func finite(_ v: Double, _ fallback: Double) -> Double { v.isFinite ? v : fallback }
+        start = min(max(finite(start, 0), 0), 3600)
+        duration = min(max(finite(duration, 1), 0.05), 3600)
+        trimStart = min(max(finite(trimStart, 0), 0), 86400)
+        speed = min(max(finite(speed, 1), 0.1), 4)
+        sourceDuration = min(max(finite(sourceDuration, 0), 0), 86400)
+        fontSize = min(max(finite(fontSize, 120), 8), 1000)
+        volume = min(max(finite(volume, 1), 0), 1)
+        transform.opacity = min(max(finite(transform.opacity, 100), 0), 100)
+        for key in keyframes.keys {
+            keyframes[key] = keyframes[key]?.filter { $0.time.isFinite && $0.value.isFinite }
+            if keyframes[key]?.isEmpty == true { keyframes[key] = nil }
+        }
+    }
+}
+
+extension JEProject {
+    mutating func sanitize() {
+        width = min(max(width, 16), 4096)
+        height = min(max(height, 16), 4096)
+        fps = [24, 30, 60].contains(fps) ? fps : 30
+        beats = beats.filter { $0.isFinite && $0 >= 0 }.sorted()
+        for i in layers.indices { layers[i].sanitize() }
+        if var a = audio {
+            a.trimStart = min(max(a.trimStart.isFinite ? a.trimStart : 0, 0), 86400)
+            a.start = min(max(a.start.isFinite ? a.start : 0, 0), 3600)
+            a.volume = min(max(a.volume.isFinite ? a.volume : 1, 0), 1)
+            audio = a
+        }
+    }
+}
+
+// MARK: - Tolerant decoding
+// Synthesized Codable ignores property defaults: one new field would make
+// every saved project undecodable. These decoders default missing keys so
+// projects survive app updates.
+
+extension JEEasing {
+    private enum CodingKeys: String, CodingKey { case kind, c1x, c1y, c2x, c2y }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "easyEase"
+        c1x = try c.decodeIfPresent(Double.self, forKey: .c1x) ?? 0.33
+        c1y = try c.decodeIfPresent(Double.self, forKey: .c1y) ?? 0
+        c2x = try c.decodeIfPresent(Double.self, forKey: .c2x) ?? 0.67
+        c2y = try c.decodeIfPresent(Double.self, forKey: .c2y) ?? 1
+    }
+}
+
+extension JEKeyframe {
+    private enum CodingKeys: String, CodingKey { case id, time, value, easing }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        time = try c.decodeIfPresent(Double.self, forKey: .time) ?? 0
+        value = try c.decodeIfPresent(Double.self, forKey: .value) ?? 0
+        easing = try c.decodeIfPresent(JEEasing.self, forKey: .easing) ?? .easyEase
+    }
+}
+
+extension JETransform {
+    private enum CodingKeys: String, CodingKey {
+        case anchorX, anchorY, positionX, positionY, scaleX, scaleY, rotation, opacity
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = JETransform()
+        anchorX = try c.decodeIfPresent(Double.self, forKey: .anchorX) ?? d.anchorX
+        anchorY = try c.decodeIfPresent(Double.self, forKey: .anchorY) ?? d.anchorY
+        positionX = try c.decodeIfPresent(Double.self, forKey: .positionX) ?? d.positionX
+        positionY = try c.decodeIfPresent(Double.self, forKey: .positionY) ?? d.positionY
+        scaleX = try c.decodeIfPresent(Double.self, forKey: .scaleX) ?? d.scaleX
+        scaleY = try c.decodeIfPresent(Double.self, forKey: .scaleY) ?? d.scaleY
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? d.rotation
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+    }
+}
+
+extension JEMask {
+    private enum CodingKeys: String, CodingKey {
+        case shape, x, y, width, height, feather, invert, opacity, expansion
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = JEMask()
+        shape = try c.decodeIfPresent(String.self, forKey: .shape) ?? d.shape
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? d.height
+        feather = try c.decodeIfPresent(Double.self, forKey: .feather) ?? d.feather
+        invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? d.invert
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        expansion = try c.decodeIfPresent(Double.self, forKey: .expansion) ?? d.expansion
+    }
+}
+
+extension JEEffect {
+    private enum CodingKeys: String, CodingKey { case id, type, enabled, intensity, secondary }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "gaussianBlur"
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0
+        secondary = try c.decodeIfPresent(Double.self, forKey: .secondary) ?? 0
+    }
+}
+
+extension JELayer {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, mediaFileName, sourceDuration, text, fontSize,
+             textColorHex, solidColorHex, start, duration, trimStart, speed,
+             transform, keyframes, effects, blendMode, mask, enabled, solo,
+             locked, parentID, motionBlur, letterSpacing, fontName,
+             textAlignment, textStrokeWidth, textShadow, muted, volume
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Layer"
+        kind = (try? c.decodeIfPresent(LayerKind.self, forKey: .kind)) ?? nil ?? .video
+        mediaFileName = try c.decodeIfPresent(String.self, forKey: .mediaFileName)
+        sourceDuration = try c.decodeIfPresent(Double.self, forKey: .sourceDuration) ?? 0
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? "Text"
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 120
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#FFFFFF"
+        solidColorHex = try c.decodeIfPresent(String.self, forKey: .solidColorHex) ?? "#101018"
+        start = try c.decodeIfPresent(Double.self, forKey: .start) ?? 0
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 3
+        trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart) ?? 0
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        transform = try c.decodeIfPresent(JETransform.self, forKey: .transform) ?? JETransform()
+        keyframes = try c.decodeIfPresent([String: [JEKeyframe]].self, forKey: .keyframes) ?? [:]
+        effects = try c.decodeIfPresent([JEEffect].self, forKey: .effects) ?? []
+        blendMode = try c.decodeIfPresent(String.self, forKey: .blendMode) ?? "normal"
+        mask = try c.decodeIfPresent(JEMask.self, forKey: .mask)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
+        locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+        motionBlur = try c.decodeIfPresent(Bool.self, forKey: .motionBlur) ?? false
+        letterSpacing = try c.decodeIfPresent(Double.self, forKey: .letterSpacing) ?? 0
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? "System Heavy"
+        textAlignment = try c.decodeIfPresent(String.self, forKey: .textAlignment) ?? "center"
+        textStrokeWidth = try c.decodeIfPresent(Double.self, forKey: .textStrokeWidth) ?? 2
+        textShadow = try c.decodeIfPresent(Bool.self, forKey: .textShadow) ?? true
+        muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+    }
+}
+
+extension JEAudio {
+    private enum CodingKeys: String, CodingKey {
+        case fileName, name, sourceDuration, start, trimStart, volume
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Song"
+        sourceDuration = try c.decodeIfPresent(Double.self, forKey: .sourceDuration) ?? 0
+        start = try c.decodeIfPresent(Double.self, forKey: .start) ?? 0
+        trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart) ?? 0
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+    }
+}
+
+extension JEProject {
+    private enum CodingKeys: String, CodingKey {
+        case name, width, height, fps, layers, audio, beats
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Edit"
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1080
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1920
+        fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 30
+        layers = try c.decodeIfPresent([JELayer].self, forKey: .layers) ?? []
+        audio = try c.decodeIfPresent(JEAudio.self, forKey: .audio)
+        beats = try c.decodeIfPresent([Double].self, forKey: .beats) ?? []
+    }
 }

@@ -74,6 +74,9 @@ struct ContentView: View {
     @State private var pxPerSecond: Double = 42
     @State private var showGuides = false
     @State private var dragStart: (x: Double, y: Double)? = nil
+    @State private var loopPlayback = false
+    @State private var lastRebuildAt = Date.distantPast
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,7 +94,15 @@ struct ContentView: View {
             rebuildPlayer(preserveTime: false)
             installTimeObserver()
         }
-        .onChange(of: store.project) { _ in scheduleRebuild() }
+        .onChange(of: store.project) { _ in
+            exporter.invalidate()
+            scheduleRebuild()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background || phase == .inactive {
+                store.saveNow()
+            }
+        }
         .onChange(of: store.playhead) { newValue in
             if !isPlaying {
                 let current = player.currentTime().seconds
@@ -120,63 +131,74 @@ struct ContentView: View {
 
     // MARK: Header
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wand.and.stars")
-                .foregroundColor(JETheme.accent)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(store.project.name)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text("Composition \(store.project.width)×\(store.project.height) · \(store.project.fps)fps")
-                    .font(.caption2)
-                    .foregroundColor(JETheme.textDim)
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(store.project.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text("Composition \(store.project.width)×\(store.project.height) · \(store.project.fps)fps")
+                        .font(.caption2)
+                        .foregroundColor(JETheme.textDim)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    pause()
+                    showExport = true
+                } label: {
+                    Label("Render", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(JETheme.accent)
+                        .foregroundColor(.black)
+                        .clipShape(Capsule())
+                }
             }
-            Spacer()
-            HStack(spacing: 16) {
+            HStack(spacing: 18) {
                 Button { store.undo() } label: {
                     Image(systemName: "arrow.uturn.backward")
                 }
                 .disabled(!store.canUndo)
                 .opacity(store.canUndo ? 1 : 0.35)
+                .accessibilityLabel("Undo")
                 Button { store.redo() } label: {
                     Image(systemName: "arrow.uturn.forward")
                 }
                 .disabled(!store.canRedo)
                 .opacity(store.canRedo ? 1 : 0.35)
+                .accessibilityLabel("Redo")
                 Button { showPhotoPicker = true } label: {
                     Image(systemName: "photo.on.rectangle.angled")
                 }
+                .accessibilityLabel("Import from Photos")
                 Button { store.addTextLayer() } label: {
                     Image(systemName: "textformat")
                 }
+                .accessibilityLabel("Add Text Layer")
                 Button { store.addAdjustmentLayer() } label: {
                     Image(systemName: "circle.lefthalf.filled")
                 }
+                .accessibilityLabel("Add Adjustment Layer")
                 Button { store.addNullLayer() } label: {
                     Image(systemName: "square.dashed")
                 }
+                .accessibilityLabel("Add Null Object")
                 Button { showGuides.toggle() } label: {
                     Image(systemName: "grid")
                         .foregroundColor(showGuides ? JETheme.accent : .white)
                 }
+                .accessibilityLabel("Toggle Guides")
+                Spacer()
+                if !store.statusMessage.isEmpty {
+                    Text(store.statusMessage)
+                        .font(.caption2)
+                        .foregroundColor(JETheme.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             .font(.subheadline)
-            if !store.statusMessage.isEmpty {
-                Text(store.statusMessage)
-                    .font(.caption2)
-                    .foregroundColor(JETheme.textDim)
-                    .lineLimit(1)
-            }
-            Button {
-                showExport = true
-            } label: {
-                Label("Render", systemImage: "square.and.arrow.up")
-                    .font(.subheadline.bold())
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(JETheme.accent)
-                    .foregroundColor(.black)
-                    .clipShape(Capsule())
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -189,8 +211,10 @@ struct ContentView: View {
             PanelHeader(title: "Composition", subtitle: store.project.name)
             GeometryReader { geo in
             let aspect = CGFloat(store.project.width) / CGFloat(store.project.height)
-            let h = geo.size.height
-            let w = min(geo.size.width, h * aspect)
+            // Fit the actual picture rect inside the panel so guides and
+            // drag mapping match the video for every comp size (16:9 too).
+            let w = min(geo.size.width, geo.size.height * aspect)
+            let h = w / aspect
             ZStack {
                 Color.black
                 PlayerLayerView(player: player)
@@ -214,11 +238,14 @@ struct ContentView: View {
                     }
                 }
             }
-            .frame(width: geo.size.width, height: h)
+            .frame(width: geo.size.width, height: geo.size.height)
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
-                        guard let layer = store.selectedLayer, w > 0 else { return }
+                        guard let layer = store.selectedLayer, w > 0,
+                              !layer.locked,
+                              store.playhead >= layer.start,
+                              store.playhead < layer.end else { return }
                         let local = store.playhead - layer.start
                         if dragStart == nil {
                             dragStart = (layer.value(.positionX, atLocalTime: local),
@@ -265,12 +292,17 @@ struct ContentView: View {
                     Image(systemName: "forward.frame.fill")
                 }
                 Button {
-                    store.addBeatAtPlayhead()
-                    store.statusMessage = "Beat marker added"
+                    store.statusMessage = store.addBeatAtPlayhead()
+                        ? "Beat marker added" : "Beat marker already there"
                 } label: {
                     Label("Beat", systemImage: "metronome")
                         .font(.caption.bold())
                 }
+                Button { loopPlayback.toggle() } label: {
+                    Image(systemName: "repeat")
+                        .foregroundColor(loopPlayback ? JETheme.accent : JETheme.textDim)
+                }
+                .accessibilityLabel("Loop Preview")
             }
             HStack {
                 Text(timeString(store.playhead))
@@ -358,6 +390,7 @@ struct ContentView: View {
                     }
                     .foregroundColor(panel == p ? .white : JETheme.textDim)
                 }
+                .accessibilityAddTraits(panel == p ? [.isSelected] : [])
             }
         }
         .background(JETheme.panel)
@@ -371,31 +404,54 @@ struct ContentView: View {
             if isPlaying {
                 store.playhead = time.seconds
                 if time.seconds >= store.project.duration - 0.03 {
-                    pause()
                     seek(to: 0)
                     store.playhead = 0
+                    if loopPlayback {
+                        player.play()
+                    } else {
+                        pause()
+                    }
                 }
             }
         }
     }
 
     private func scheduleRebuild() {
+        // Throttle, don't debounce: preview must track a slider drag live
+        // (rebuild at most ~8x/sec), not only after the finger lifts.
         rebuildWork?.cancel()
-        let work = DispatchWorkItem { rebuildPlayer(preserveTime: true) }
+        let sinceLast = Date().timeIntervalSince(lastRebuildAt)
+        let delay = max(0, 0.12 - sinceLast)
+        let work = DispatchWorkItem { [self] in
+            lastRebuildAt = Date()
+            rebuildPlayer(preserveTime: true)
+        }
         rebuildWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func rebuildPlayer(preserveTime: Bool) {
         let wasPlaying = isPlaying
         let t = preserveTime ? store.playhead : 0
-        let built = CompositionBuilder.build(project: store.project) { store.mediaURL($0) }
-        let item = AVPlayerItem(asset: built.composition)
-        item.videoComposition = built.videoComposition
-        item.audioMix = built.audioMix
-        player.replaceCurrentItem(with: item)
-        seek(to: t)
-        if wasPlaying { player.play() }
+        let project = store.project
+        // Build off the main thread (asset loading + text rendering),
+        // preview at half resolution; export renders full-res.
+        DispatchQueue.global(qos: .userInitiated).async { [store] in
+            let built = CompositionBuilder.build(project: project, renderScale: 0.5) {
+                store.mediaURL($0)
+            }
+            DispatchQueue.main.async { [self] in
+                let item = AVPlayerItem(asset: built.composition)
+                item.videoComposition = built.videoComposition
+                item.audioMix = built.audioMix
+                player.replaceCurrentItem(with: item)
+                seek(to: t)
+                if wasPlaying && isPlaying { player.play() }
+                if let warning = built.warnings.first {
+                    store.statusMessage = warning
+                }
+            }
+        }
     }
 
     private func seek(to t: Double) {
@@ -425,12 +481,19 @@ struct ContentView: View {
     // MARK: Import
     private func importPhotos(_ items: [PhotosPickerItem]) async {
         for item in items {
-            if let movie = try? await item.loadTransferable(type: MovieFile.self) {
+            let isImage = item.supportedContentTypes.contains {
+                $0.conforms(to: .image)
+            }
+            if !isImage,
+               let movie = try? await item.loadTransferable(type: MovieFile.self) {
                 if let stored = try? store.copyIntoMedia(movie.url) {
                     await store.addVideoLayer(fileName: stored,
                                               displayName: "Clip \(store.project.layers.filter { $0.kind == .video }.count + 1)")
+                } else {
+                    store.statusMessage = "Could not import that clip"
                 }
-            } else if let data = try? await item.loadTransferable(type: Data.self) {
+            } else if isImage,
+                      let data = try? await item.loadTransferable(type: Data.self) {
                 // Still image / PNG overlay.
                 let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
                 let tmp = FileManager.default.temporaryDirectory
@@ -439,7 +502,11 @@ struct ContentView: View {
                    let stored = try? store.copyIntoMedia(tmp) {
                     store.addImageLayer(fileName: stored,
                                         displayName: "Image \(store.project.layers.filter { $0.kind == .image }.count + 1)")
+                } else {
+                    store.statusMessage = "Could not import that image"
                 }
+            } else {
+                store.statusMessage = "That item could not be imported"
             }
         }
     }
@@ -449,7 +516,10 @@ struct ContentView: View {
             let ext = url.pathExtension.lowercased()
             let isAudio = ["mp3", "m4a", "wav", "aac", "aiff", "flac"].contains(ext)
             let isImage = ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff"].contains(ext)
-            guard let stored = try? store.copyIntoMedia(url) else { continue }
+            guard let stored = try? store.copyIntoMedia(url) else {
+                store.statusMessage = "Could not import \(url.lastPathComponent)"
+                continue
+            }
             if isImage {
                 store.addImageLayer(fileName: stored,
                                     displayName: url.deletingPathExtension().lastPathComponent)

@@ -5,6 +5,7 @@ import SwiftUI
 /// Audio waveform peaks for the timeline song row (beat matching by eye).
 enum Waveform {
     static func peaks(url: URL, buckets: Int = 400) -> [Float] {
+        guard buckets > 0 else { return [] }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .audio).first,
               let reader = try? AVAssetReader(asset: asset) else { return [] }
@@ -20,11 +21,20 @@ enum Waveform {
         reader.add(output)
         guard reader.startReading() else { return [] }
 
-        var samples: [Float] = []
-        samples.reserveCapacity(1_000_000)
+        // Stream into time buckets using the track duration: peaks stay
+        // aligned for songs of any length and memory stays O(buckets),
+        // not O(samples).
+        let duration = max(0.1, track.timeRange.duration.seconds)
+        var result = [Float](repeating: 0, count: buckets)
+        var sampleIndex = 0
+        var sampleRate = 44100.0
         while reader.status == .reading {
             guard let buffer = output.copyNextSampleBuffer(),
                   let block = CMSampleBufferGetDataBuffer(buffer) else { break }
+            if let format = CMSampleBufferGetFormatDescription(buffer),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
+                sampleRate = asbd.pointee.mSampleRate
+            }
             let length = CMBlockBufferGetDataLength(block)
             var data = Data(count: length)
             let status = data.withUnsafeMutableBytes { raw -> OSStatus in
@@ -35,23 +45,18 @@ enum Waveform {
             }
             guard status == noErr else { break }
             let count = length / MemoryLayout<Int16>.size
+            let totalSamples = max(1.0, duration * sampleRate)
             data.withUnsafeBytes { raw in
                 let ptr = raw.bindMemory(to: Int16.self)
                 for i in 0..<count {
-                    samples.append(abs(Float(ptr[i])) / 32768)
+                    let bucket = min(buckets - 1,
+                                     Int(Double(sampleIndex + i) / totalSamples
+                                         * Double(buckets)))
+                    let v = abs(Float(ptr[i])) / 32768
+                    if v > result[bucket] { result[bucket] = v }
                 }
             }
-            if samples.count > 8_000_000 { break }
-        }
-        guard !samples.isEmpty else { return [] }
-        let per = max(1, samples.count / buckets)
-        var result: [Float] = []
-        result.reserveCapacity(buckets)
-        for b in 0..<buckets {
-            let start = b * per
-            if start >= samples.count { break }
-            let end = min(samples.count, start + per)
-            result.append(samples[start..<end].max() ?? 0)
+            sampleIndex += count
         }
         return result
     }

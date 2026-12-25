@@ -35,6 +35,8 @@ struct TransformPanel: View {
     @EnvironmentObject var store: ProjectStore
     @State private var graphProperty: TransformProperty? = nil
     @State private var collapsed: Set<String> = []
+    @State private var numericProperty: TransformProperty? = nil
+    @State private var numericText: String = ""
 
     var body: some View {
         if let layer = store.selectedLayer {
@@ -61,6 +63,21 @@ struct TransformPanel: View {
                 GraphEditorSheet(property: p)
                     .environmentObject(store)
             }
+            .alert("Enter value", isPresented: Binding(
+                get: { numericProperty != nil },
+                set: { if !$0 { numericProperty = nil } })) {
+                TextField("Value", text: $numericText)
+                    .keyboardType(.decimalPad)
+                Button("Set") {
+                    if let p = numericProperty, let v = Double(numericText) {
+                        store.setPropertyValue(p, v)
+                    }
+                    numericProperty = nil
+                }
+                Button("Cancel", role: .cancel) { numericProperty = nil }
+            } message: {
+                Text(numericProperty?.label ?? "")
+            }
         } else {
             EmptySelection().background(JETheme.background)
         }
@@ -86,14 +103,14 @@ struct TransformPanel: View {
             HStack(spacing: 18) {
                 Toggle(isOn: Binding(
                     get: { layer.solo },
-                    set: { v in store.updateSelected { $0.solo = v } })) {
+                    set: { _ in store.toggleSolo(layer.id) })) {
                     Text("Solo").font(.subheadline)
                 }
                 .toggleStyle(.button)
                 .tint(.yellow)
                 Toggle(isOn: Binding(
                     get: { layer.locked },
-                    set: { v in store.updateSelected { $0.locked = v } })) {
+                    set: { _ in store.toggleLocked(layer.id) })) {
                     Label("Lock", systemImage: "lock.fill").font(.subheadline)
                 }
                 .toggleStyle(.button)
@@ -175,22 +192,46 @@ struct TransformPanel: View {
                 get: { layer.textShadow },
                 set: { v in store.updateSelected { $0.textShadow = v } }))
                 .foregroundColor(JETheme.textDim)
-            ColorPicker("Text colour", selection: Binding(
+            HStack {
+                Text("Font").foregroundColor(JETheme.textDim)
+                Spacer()
+                Picker("Font", selection: Binding(
+                    get: { layer.fontName },
+                    set: { v in store.updateSelected { $0.fontName = v } })) {
+                    ForEach(["System Heavy", "System Bold", "System",
+                             "Rounded Bold", "Serif Bold", "Monospaced Bold"],
+                            id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            Picker("Alignment", selection: Binding(
+                get: { layer.textAlignment },
+                set: { v in store.updateSelected { $0.textAlignment = v } })) {
+                Text("Left").tag("left")
+                Text("Center").tag("center")
+                Text("Right").tag("right")
+            }
+            .pickerStyle(.segmented)
+            ColorPicker("Text Color", selection: Binding(
                 get: { Color(hex: layer.textColorHex) },
-                set: { c in store.updateSelected { $0.textColorHex = c.hexString } }))
+                set: { c in store.updateSelected { $0.textColorHex = c.hexString } }),
+                        supportsOpacity: false)
         }
     }
 
     private func solidControls(_ layer: JELayer) -> some View {
-        ColorPicker("Solid colour", selection: Binding(
+        ColorPicker("Solid Color", selection: Binding(
             get: { Color(hex: layer.solidColorHex) },
-            set: { c in store.updateSelected { $0.solidColorHex = c.hexString } }))
+            set: { c in store.updateSelected { $0.solidColorHex = c.hexString } }),
+                    supportsOpacity: false)
     }
 
     private func clipControls(_ layer: JELayer) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Velocity / Speed").foregroundColor(JETheme.textDim)
+                Text("Time Stretch / Speed").foregroundColor(JETheme.textDim)
                 Slider(value: Binding(
                     get: { layer.speed },
                     set: { v in
@@ -212,7 +253,7 @@ struct TransformPanel: View {
                 Text(String(format: "%.2gx", layer.speed))
                     .font(.caption.monospacedDigit())
             }
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { s in
                     Button(String(format: "%gx", s)) {
                         store.updateSelected { l in
@@ -242,6 +283,10 @@ struct TransformPanel: View {
                 }
                 .buttonStyle(.bordered)
                 .font(.caption)
+                .disabled(store.isBaking || layer.locked)
+                if store.isBaking {
+                    Text("Baking…").font(.caption).foregroundColor(JETheme.textDim)
+                }
             }
             HStack {
                 Toggle("Mute clip audio", isOn: Binding(
@@ -287,7 +332,8 @@ struct TransformPanel: View {
                 }
                 Text(p.label)
                     .font(.subheadline)
-                    .frame(width: 118, alignment: .leading)
+                    .lineLimit(1)
+                    .frame(width: 96, alignment: .leading)
                 Spacer()
                 if keyframed {
                     Button {
@@ -325,21 +371,30 @@ struct TransformPanel: View {
                                 }
                             }
                             store.statusMessage = "Keyframes pasted"
+                        } else {
+                            store.statusMessage = "Clipboard has no copied keyframes"
                         }
                     } label: { Image(systemName: "doc.on.clipboard") }
                 }
-                Text(String(format: p == .anchorX || p == .anchorY ? "%.2f" : "%.0f", value))
-                    .font(.caption.monospacedDigit())
-                    .frame(width: 46, alignment: .trailing)
+                Button {
+                    numericText = String(format: "%.2f", value)
+                    numericProperty = p
+                } label: {
+                    Text(String(format: p == .anchorX || p == .anchorY ? "%.2f" : "%.0f", value))
+                        .font(.caption.monospacedDigit())
+                        .frame(width: 44, alignment: .trailing)
+                }
+                .accessibilityLabel("Enter \(p.label) value")
             }
             if !collapsed.contains(p.rawValue) {
                 Slider(value: Binding(
                     get: { value },
                     set: { store.setPropertyValue(p, $0) }),
-                       in: p.range)
+                       in: p.range(compSize: store.project.compSize))
                     .tint(keyframed ? .yellow : JETheme.accent)
             }
             if keyframed {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(kfs.sorted { $0.time < $1.time }) { kf in
                         Button {
@@ -357,7 +412,7 @@ struct TransformPanel: View {
                             } label: { Label("Delete keyframe", systemImage: "trash") }
                         }
                     }
-                    Spacer()
+                }
                 }
             }
         }
@@ -399,12 +454,14 @@ struct GraphEditorSheet: View {
                     let idx = min(segment, sorted.count - 2)
                     let kf = sorted[idx]
                     curveCanvas(kf: kf)
+                    ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         presetButton("Linear", .linear, kf: kf)
                         presetButton("Easy Ease", .easyEase, kf: kf)
                         presetButton("Ease In", .easeIn, kf: kf)
                         presetButton("Ease Out", .easeOut, kf: kf)
                         presetButton("Hold", .hold, kf: kf)
+                    }
                     }
                     Text("Drag the handles to shape the speed curve. Steep = fast, flat = slow — this is the graph editor move from the tutorials.")
                         .font(.caption)
@@ -510,7 +567,13 @@ struct EffectControlsPanel: View {
                             .font(.caption)
                             .foregroundColor(JETheme.textDim)
                     }
-                    blendAndMask(layer)
+                    if layer.kind == .null {
+                        Text("Null Objects carry transform/parenting only — effects, blend mode and masks don't render on them. Parent other layers to this null instead.")
+                            .font(.caption)
+                            .foregroundColor(JETheme.textDim)
+                    } else {
+                        blendAndMask(layer)
+                    }
                     Divider().background(Color.white.opacity(0.15))
                     HStack {
                         Text("Effects").font(.headline)
@@ -559,7 +622,7 @@ struct EffectControlsPanel: View {
                     get: { layer.blendMode },
                     set: { v in store.updateSelected { $0.blendMode = v } })) {
                     ForEach(EffectCatalog.blendModes, id: \.self) { mode in
-                        Text(mode.capitalized).tag(mode)
+                        Text(EffectCatalog.blendModeLabel(mode)).tag(mode)
                     }
                 }
                 .pickerStyle(.menu)
@@ -613,8 +676,12 @@ struct EffectControlsPanel: View {
                             set: @escaping (Double) -> Void) -> some View {
         HStack {
             Text(title).font(.subheadline).foregroundColor(JETheme.textDim)
+                .frame(width: 110, alignment: .leading)
             Slider(value: Binding(get: { value }, set: set), in: range)
                 .tint(JETheme.accent)
+            Text(String(format: "%.2f", value))
+                .font(.caption.monospacedDigit())
+                .frame(width: 44, alignment: .trailing)
         }
     }
 
@@ -653,9 +720,7 @@ struct EffectControlsPanel: View {
                 } label: { Image(systemName: "arrow.down") }
                 .disabled(index >= layer.effects.count - 1)
                 Button(role: .destructive) {
-                    store.updateSelected { l in
-                        l.effects.removeAll { $0.id == effect.id }
-                    }
+                    store.deleteEffect(effectID: effect.id)
                 } label: { Image(systemName: "trash") }
             }
             if let spec {
@@ -667,14 +732,23 @@ struct EffectControlsPanel: View {
                             .foregroundColor(layer.keyframes[JELayer.effectKey(effect.id, "intensity")]?.isEmpty == false
                                              ? JETheme.accent2 : JETheme.textDim)
                     }
+                    Button {
+                        store.addEffectKeyframe(effectID: effect.id, param: "intensity")
+                    } label: {
+                        Image(systemName: "diamond")
+                            .font(.caption2)
+                            .foregroundColor(JETheme.textDim)
+                    }
+                    .accessibilityLabel("Add keyframe")
                     Text(spec.paramName).font(.caption).foregroundColor(JETheme.textDim)
-                        .frame(width: 96, alignment: .leading)
+                        .lineLimit(2)
+                        .frame(width: 84, alignment: .leading)
                     Slider(value: Binding(
-                        get: { layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).intensity },
+                        get: { layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).intensity },
                         set: { v in store.setEffectValue(effectID: effect.id, param: "intensity", v) }),
                         in: spec.paramRange)
                         .tint(JETheme.accent)
-                    Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).intensity))
+                    Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).intensity))
                         .font(.caption.monospacedDigit())
                         .frame(width: 44, alignment: .trailing)
                 }
@@ -687,14 +761,23 @@ struct EffectControlsPanel: View {
                                 .foregroundColor(layer.keyframes[JELayer.effectKey(effect.id, "secondary")]?.isEmpty == false
                                                  ? JETheme.accent2 : JETheme.textDim)
                         }
+                        Button {
+                            store.addEffectKeyframe(effectID: effect.id, param: "secondary")
+                        } label: {
+                            Image(systemName: "diamond")
+                                .font(.caption2)
+                                .foregroundColor(JETheme.textDim)
+                        }
+                        .accessibilityLabel("Add keyframe")
                         Text(secondaryName).font(.caption).foregroundColor(JETheme.textDim)
-                            .frame(width: 96, alignment: .leading)
+                            .lineLimit(2)
+                            .frame(width: 84, alignment: .leading)
                         Slider(value: Binding(
-                            get: { layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).secondary },
+                            get: { layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).secondary },
                             set: { v in store.setEffectValue(effectID: effect.id, param: "secondary", v) }),
                             in: spec.secondaryRange)
                             .tint(JETheme.accent2)
-                        Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).secondary))
+                        Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).secondary))
                             .font(.caption.monospacedDigit())
                             .frame(width: 44, alignment: .trailing)
                     }
@@ -723,13 +806,12 @@ struct ProjectPanel: View {
             List {
             Section("Project") {
                 TextField("Project name", text: $store.project.name)
-                Picker("Composition", selection: Binding(
+                Picker("Composition Settings", selection: Binding(
                     get: { "\(store.project.width)x\(store.project.height)" },
                     set: { v in
                         let parts = v.split(separator: "x").compactMap { Int($0) }
                         if parts.count == 2 {
-                            store.project.width = parts[0]
-                            store.project.height = parts[1]
+                            store.resizeComposition(width: parts[0], height: parts[1])
                         }
                     })) {
                     Text("1080 × 1920 (9:16)").tag("1080x1920")
@@ -749,7 +831,7 @@ struct ProjectPanel: View {
                     Label("Import Video / Song from Files", systemImage: "folder")
                 }
             }
-            Section("Song") {
+            Section("Audio (Song)") {
                 if let audio = store.project.audio {
                     HStack {
                         Image(systemName: "music.note").foregroundColor(JETheme.accent)
@@ -770,7 +852,7 @@ struct ProjectPanel: View {
                         Slider(value: Binding(
                             get: { store.project.audio?.trimStart ?? 0 },
                             set: { store.project.audio?.trimStart = $0 }),
-                               in: 0...max(0.1, audio.sourceDuration - 0.5))
+                               in: 0...max(0.01, audio.sourceDuration - 0.5))
                             .tint(JETheme.accent)
                         Text(String(format: "%.1fs", audio.trimStart))
                             .font(.caption.monospacedDigit())
@@ -794,7 +876,12 @@ struct ProjectPanel: View {
                         .keyboardType(.decimalPad)
                         .frame(width: 80)
                     Button("Generate from BPM") {
-                        if let value = Double(bpm) { store.generateBeats(bpm: value) }
+                        if let value = Double(bpm), value > 0 {
+                            store.generateBeats(bpm: value)
+                            store.statusMessage = "Beat markers generated (replaced previous)"
+                        } else {
+                            store.statusMessage = "Enter a BPM number first"
+                        }
                     }
                     Spacer()
                     Button("Clear", role: .destructive) { store.clearBeats() }
@@ -819,8 +906,9 @@ struct ProjectPanel: View {
                 }
                 .onMove { store.moveLayers(from: $0, to: $1) }
                 .onDelete { offsets in
-                    for i in offsets.sorted(by: >) {
-                        store.project.layers.remove(at: i)
+                    for i in offsets.sorted(by: >)
+                    where store.project.layers.indices.contains(i) {
+                        store.deleteLayer(store.project.layers[i].id)
                     }
                 }
             }

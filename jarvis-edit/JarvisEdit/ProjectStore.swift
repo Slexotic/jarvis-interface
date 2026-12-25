@@ -23,6 +23,9 @@ final class ProjectStore: ObservableObject {
     @Published var statusMessage: String = ""
 
     private var saveWork: DispatchWorkItem?
+    private let saveQueue = DispatchQueue(label: "ae.project.save")
+    private var saveGeneration = 0
+    @Published var isBaking = false
 
     init() {
         if let loaded = Self.loadProject() {
@@ -57,34 +60,64 @@ final class ProjectStore: ObservableObject {
     private static func loadProject() -> JEProject? {
         for file in [projectFile,
                      documents.appendingPathComponent("project.json.bak")] {
-            if let data = try? Data(contentsOf: file),
-               let project = try? JSONDecoder().decode(JEProject.self, from: data) {
+            guard let data = try? Data(contentsOf: file) else { continue }
+            if var project = try? JSONDecoder().decode(JEProject.self, from: data) {
+                project.sanitize()
                 return project
             }
+            // Undecodable project: quarantine it, never let the next save
+            // silently overwrite the only recoverable copy.
+            let stamp = Int(Date().timeIntervalSince1970)
+            let quarantine = documents.appendingPathComponent(
+                "project-corrupt-\(stamp).json")
+            try? FileManager.default.moveItem(at: file, to: quarantine)
         }
         return nil
     }
 
     private func scheduleSave() {
         saveWork?.cancel()
+        saveGeneration += 1
+        let generation = saveGeneration
         let snapshot = project
-        let work = DispatchWorkItem {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                let bak = Self.documents.appendingPathComponent("project.json.bak")
-                if let old = try? Data(contentsOf: Self.projectFile) {
-                    try? old.write(to: bak, options: .atomic)
-                }
-                try? data.write(to: Self.projectFile, options: .atomic)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.saveQueue.async {
+                // Serial queue + generation: an older save can never land
+                // after a newer one.
+                guard generation == self.saveGeneration else { return }
+                self.writeProject(snapshot)
             }
         }
         saveWork = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    private func writeProject(_ snapshot: JEProject) {
+        guard let data = try? JSONEncoder().encode(snapshot) else {
+            DispatchQueue.main.async {
+                self.statusMessage = "Warning: project could not be saved"
+            }
+            return
+        }
+        let bak = Self.documents.appendingPathComponent("project.json.bak")
+        if let old = try? Data(contentsOf: Self.projectFile) {
+            try? old.write(to: bak, options: .atomic)
+        }
+        try? data.write(to: Self.projectFile, options: .atomic)
     }
 
     // MARK: Undo / redo (coalesced snapshots: a slider drag is one step)
     private func recordUndo(from old: JEProject) {
         guard !applyingHistory, old != project else { return }
-        if pendingUndoBase == nil { pendingUndoBase = old }
+        if pendingUndoBase == nil {
+            pendingUndoBase = old
+            // A new edit invalidates redo NOW, not after the coalesce delay,
+            // and Undo must be tappable immediately.
+            redoStack.removeAll()
+            canRedo = false
+            canUndo = true
+        }
         undoWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, let base = self.pendingUndoBase else { return }
@@ -105,9 +138,12 @@ final class ProjectStore: ObservableObject {
         undoWork?.cancel()
         if let base = pendingUndoBase, base != project {
             undoStack.append(base)
+            if undoStack.count > 60 { undoStack.removeFirst() }
             redoStack.removeAll()
         }
         pendingUndoBase = nil
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
     }
 
     func undo() {
@@ -118,6 +154,7 @@ final class ProjectStore: ObservableObject {
         project = previous
         applyingHistory = false
         if selectedLayer == nil { selectedLayerID = project.layers.first?.id }
+        playhead = min(playhead, project.duration)
         canUndo = !undoStack.isEmpty
         canRedo = true
         statusMessage = "Undo"
@@ -135,10 +172,12 @@ final class ProjectStore: ObservableObject {
         statusMessage = "Redo"
     }
 
+    /// Flush any pending autosave immediately (app backgrounding).
     func saveNow() {
-        if let data = try? JSONEncoder().encode(project) {
-            try? data.write(to: Self.projectFile, options: .atomic)
-        }
+        saveWork?.cancel()
+        saveGeneration += 1
+        let snapshot = project
+        saveQueue.sync { writeProject(snapshot) }
     }
 
     // MARK: Selection helpers
@@ -148,9 +187,67 @@ final class ProjectStore: ObservableObject {
     }
     func layerIndex(_ id: UUID) -> Int? { project.layers.firstIndex { $0.id == id } }
 
-    func updateLayer(_ id: UUID, _ mutate: (inout JELayer) -> Void) {
+    func updateLayer(_ id: UUID, bypassLock: Bool = false,
+                     _ mutate: (inout JELayer) -> Void) {
         guard let i = layerIndex(id) else { return }
+        if project.layers[i].locked && !bypassLock {
+            statusMessage = "Layer is locked — unlock it to edit"
+            return
+        }
         mutate(&project.layers[i])
+    }
+
+    func toggleEnabled(_ id: UUID) {
+        updateLayer(id, bypassLock: true) { $0.enabled.toggle() }
+    }
+    func toggleSolo(_ id: UUID) {
+        updateLayer(id, bypassLock: true) { $0.solo.toggle() }
+    }
+    func toggleLocked(_ id: UUID) {
+        updateLayer(id, bypassLock: true) { $0.locked.toggle() }
+    }
+
+    /// Delete one layer, repairing selection and dangling parents.
+    func deleteLayer(_ id: UUID) {
+        guard let layer = project.layers.first(where: { $0.id == id }) else { return }
+        if layer.locked {
+            statusMessage = "Layer is locked"
+            return
+        }
+        project.layers.removeAll { $0.id == id }
+        for i in project.layers.indices where project.layers[i].parentID == id {
+            project.layers[i].parentID = nil
+        }
+        if selectedLayerID == id {
+            selectedLayerID = project.layers.first?.id
+        }
+        statusMessage = "Deleted \(layer.name)"
+    }
+
+    /// Change composition size, scaling layer geometry with it.
+    func resizeComposition(width: Int, height: Int) {
+        guard width > 0, height > 0,
+              width != project.width || height != project.height else { return }
+        let sx = Double(width) / Double(project.width)
+        let sy = Double(height) / Double(project.height)
+        for i in project.layers.indices {
+            project.layers[i].transform.positionX *= sx
+            project.layers[i].transform.positionY *= sy
+            project.layers[i].fontSize *= sy
+            if project.layers[i].mask != nil {
+                project.layers[i].mask?.feather *= sy
+                project.layers[i].mask?.expansion *= sy
+            }
+            for key in ["positionX", "positionY"] {
+                let factor = key == "positionX" ? sx : sy
+                project.layers[i].keyframes[key] =
+                    project.layers[i].keyframes[key]?.map { kf in
+                        var k = kf; k.value *= factor; return k
+                    }
+            }
+        }
+        project.width = width
+        project.height = height
     }
     func updateSelected(_ mutate: (inout JELayer) -> Void) {
         guard let id = selectedLayerID else { return }
@@ -225,8 +322,8 @@ final class ProjectStore: ObservableObject {
 
     func addAdjustmentLayer() {
         var layer = JELayer(name: "Adjustment Layer", kind: .adjustment)
-        layer.start = playhead
-        layer.duration = max(1, project.duration - playhead)
+        layer.start = min(playhead, max(0, project.duration - 0.5))
+        layer.duration = max(0.5, project.duration - layer.start)
         project.layers.insert(layer, at: 0)
         selectedLayerID = layer.id
     }
@@ -243,8 +340,8 @@ final class ProjectStore: ObservableObject {
 
     func addNullLayer() {
         var layer = JELayer(name: "Null Object", kind: .null)
-        layer.start = playhead
-        layer.duration = max(1, project.duration - playhead)
+        layer.start = min(playhead, max(0, project.duration - 0.5))
+        layer.duration = max(0.5, project.duration - layer.start)
         layer.transform.positionX = Double(project.width) / 2
         layer.transform.positionY = Double(project.height) / 2
         project.layers.insert(layer, at: 0)
@@ -253,11 +350,10 @@ final class ProjectStore: ObservableObject {
 
     // MARK: Layer operations
     func deleteSelected() {
-        guard let id = selectedLayerID, selectedLayer?.locked != true else {
-            statusMessage = "Layer is locked"; return
+        guard let id = selectedLayerID else {
+            statusMessage = "Select a layer first"; return
         }
-        project.layers.removeAll { $0.id == id }
-        selectedLayerID = project.layers.first?.id
+        deleteLayer(id)
     }
 
     func duplicateSelected() {
@@ -309,21 +405,9 @@ final class ProjectStore: ObservableObject {
         second.duration = layer.duration - local
         second.trimStart = layer.trimStart + local * layer.speed
 
-        for key in layer.keyframes.keys {
-            guard let kfs = layer.keyframes[key], !kfs.isEmpty else { continue }
-            let valueAtSplit = layer.keyframedValue(key: key,
-                                                    fallback: kfs[0].value,
-                                                    atLocalTime: local)
-            var firstKfs = kfs.filter { $0.time < local }
-            firstKfs.append(JEKeyframe(time: local, value: valueAtSplit, easing: .easyEase))
-            var secondKfs = [JEKeyframe(time: 0, value: valueAtSplit,
-                                        easing: kfs.last(where: { $0.time < local })?.easing ?? .easyEase)]
-            secondKfs += kfs.filter { $0.time > local }.map { kf in
-                var k = kf; k.id = UUID(); k.time -= local; return k
-            }
-            first.keyframes[key] = firstKfs
-            second.keyframes[key] = secondKfs
-        }
+        let divided = layer.splitKeyframes(atLocal: local)
+        first.keyframes = divided.first
+        second.keyframes = divided.second
         var splitFxMap: [UUID: UUID] = [:]
         second.effects = second.effects.map { e in
             var c = e; c.id = UUID(); splitFxMap[e.id] = c.id; return c
@@ -340,12 +424,21 @@ final class ProjectStore: ObservableObject {
         second.keyframes = secondRemapped
         project.layers[i] = first
         project.layers.insert(second, at: i)
+        // Children starting after the split follow the second half.
+        for j in project.layers.indices
+        where project.layers[j].parentID == layer.id
+            && project.layers[j].start >= t {
+            project.layers[j].parentID = second.id
+        }
         selectedLayerID = second.id
         statusMessage = "Split at \(String(format: "%.2f", t))s"
     }
 
     func moveSelected(front: Bool) {
         guard let id = selectedLayerID, let i = layerIndex(id) else { return }
+        if project.layers[i].locked {
+            statusMessage = "Layer is locked"; return
+        }
         let j = front ? i - 1 : i + 1
         guard project.layers.indices.contains(j) else { return }
         project.layers.swapAt(i, j)
@@ -448,11 +541,49 @@ final class ProjectStore: ObservableObject {
         let local = min(max(playhead - layer.start, 0), layer.duration)
         let key = JELayer.effectKey(effectID, param)
         let current = param == "intensity" ? effect.intensity : effect.secondary
+        let animated = layer.keyframedValue(key: key, fallback: current,
+                                            atLocalTime: local)
         updateSelected { l in
             if l.keyframes[key]?.isEmpty == false {
+                // Bake current animated value so the effect doesn't jump.
+                if let i = l.effects.firstIndex(where: { $0.id == effectID }) {
+                    if param == "intensity" { l.effects[i].intensity = animated }
+                    else { l.effects[i].secondary = animated }
+                }
                 l.keyframes[key] = nil
             } else {
                 l.keyframes[key] = [JEKeyframe(time: local, value: current, easing: .easyEase)]
+            }
+        }
+    }
+
+    func addEffectKeyframe(effectID: UUID, param: String) {
+        guard let layer = selectedLayer,
+              let effect = layer.effects.first(where: { $0.id == effectID }) else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        let key = JELayer.effectKey(effectID, param)
+        let current = layer.keyframedValue(
+            key: key,
+            fallback: param == "intensity" ? effect.intensity : effect.secondary,
+            atLocalTime: local)
+        updateSelected { l in
+            var kfs = l.keyframes[key] ?? []
+            if let idx = kfs.firstIndex(where: { abs($0.time - local) < 0.02 }) {
+                kfs[idx].value = current
+            } else {
+                kfs.append(JEKeyframe(time: local, value: current, easing: .easyEase))
+                kfs.sort { $0.time < $1.time }
+            }
+            l.keyframes[key] = kfs
+        }
+    }
+
+    func deleteEffect(effectID: UUID) {
+        updateSelected { l in
+            l.effects.removeAll { $0.id == effectID }
+            // Drop orphaned effect keyframes with the effect.
+            for param in ["intensity", "secondary"] {
+                l.keyframes[JELayer.effectKey(effectID, param)] = nil
             }
         }
     }
@@ -479,8 +610,15 @@ final class ProjectStore: ObservableObject {
 
     /// Bake reverse / speed-ramp / freeze into a new clip file and swap it in.
     func bakeSelected(mode: ClipBaker.Mode, label: String) {
+        guard !isBaking else {
+            statusMessage = "Already baking — wait for it to finish"; return
+        }
         guard let layer = selectedLayer, layer.kind == .video,
               let fileName = layer.mediaFileName else { return }
+        if layer.locked {
+            statusMessage = "Layer is locked"; return
+        }
+        isBaking = true
         statusMessage = "Baking \(label)…"
         let source = mediaURL(fileName)
         let destName = UUID().uuidString + ".mp4"
@@ -491,6 +629,17 @@ final class ProjectStore: ObservableObject {
                                     fps: fps, mode: mode)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isBaking = false
+                // Discard the result if the layer changed while baking.
+                guard let current = self.project.layers.first(where: { $0.id == layer.id }),
+                      current.mediaFileName == layer.mediaFileName,
+                      current.trimStart == layer.trimStart,
+                      current.speed == layer.speed,
+                      current.duration == layer.duration else {
+                    try? FileManager.default.removeItem(at: dest)
+                    self.statusMessage = "Bake discarded — clip changed while baking"
+                    return
+                }
                 if ok {
                     self.updateLayer(layer.id) { l in
                         l.mediaFileName = destName
@@ -502,6 +651,7 @@ final class ProjectStore: ObservableObject {
                     }
                     self.statusMessage = "\(label) baked — clip audio not carried over"
                 } else {
+                    try? FileManager.default.removeItem(at: dest)
                     self.statusMessage = "Bake failed for \(label)"
                 }
             }
@@ -509,16 +659,19 @@ final class ProjectStore: ObservableObject {
     }
 
     // MARK: Beats
-    func addBeatAtPlayhead() {
+    @discardableResult
+    func addBeatAtPlayhead() -> Bool {
         if !project.beats.contains(where: { abs($0 - playhead) < 0.03 }) {
             project.beats.append(playhead)
             project.beats.sort()
+            return true
         }
+        return false
     }
     func generateBeats(bpm: Double) {
         let bpm = min(max(bpm, 20), 400)
         let interval = 60.0 / bpm
-        let start = project.beats.first ?? 0
+        let start = min(project.beats.first ?? 0, project.duration)
         var beats: [Double] = []
         var t = start
         while t <= project.duration, beats.count < 2000 {
@@ -530,14 +683,15 @@ final class ProjectStore: ObservableObject {
     func clearBeats() { project.beats = [] }
 
     /// Snap a time to nearby beat / playhead / clip edge.
-    func snapped(_ t: Double, excluding layerID: UUID? = nil) -> Double {
+    func snapped(_ t: Double, excluding layerID: UUID? = nil,
+                 threshold: Double = 0.09) -> Double {
         var candidates = project.beats + [playhead, 0]
         for l in project.layers where l.id != layerID {
             candidates.append(l.start)
             candidates.append(l.end)
         }
         if let best = candidates.min(by: { abs($0 - t) < abs($1 - t) }),
-           abs(best - t) < 0.09 {
+           abs(best - t) < threshold {
             return best
         }
         return t

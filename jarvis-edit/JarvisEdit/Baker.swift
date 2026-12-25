@@ -24,40 +24,44 @@ enum ClipBaker {
         let natural = track.naturalSize.applying(track.preferredTransform)
         var width = Int(abs(natural.width))
         var height = Int(abs(natural.height))
-        // Cap at 1080 on the long side for memory/thermal sanity on iPhone 12.
-        let longSide = max(width, height)
-        if longSide > 1080 {
-            let s = 1080.0 / Double(longSide)
+        // Cap by pixel count (1080x1920 area), not long side: a portrait
+        // clip must not be downscaled to 606x1080 and upscaled back soft.
+        let maxPixels = 1080.0 * 1920.0
+        let pixels = Double(width * height)
+        if pixels > maxPixels {
+            let s = sqrt(maxPixels / pixels)
             width = Int(Double(width) * s)
             height = Int(Double(height) * s)
         }
         width = max(2, width - width % 2)
         height = max(2, height - height % 2)
 
-        let frameCount = min(900, max(2, Int(layer.duration * Double(fps))))
+        // Long clips bake at a reduced frame rate instead of truncating:
+        // the baked file must cover the layer's full duration.
+        let outFPS = max(8, min(fps, Int(900.0 / max(layer.duration, 0.1))))
+        let frameCount = max(2, Int((layer.duration * Double(outFPS)).rounded()))
         let sourceLen = layer.duration * layer.speed
 
         func sourceTime(forOutputFrame i: Int) -> Double {
             let p = Double(i) / Double(max(1, frameCount - 1))  // 0...1
-            let mapped: Double
+            let modeName: String
             switch mode {
-            case .reverse:
-                mapped = 1 - p
-            case .rampIn:
-                mapped = p * p * (3 - 2 * p) * 0.35 + pow(p, 2.4) * 0.65
-            case .rampOut:
-                mapped = 1 - (pow(1 - p, 2.4) * 0.65 + (1 - p) * (1 - p) * (2 * (1 - p) + 1) * 0.35)
-            case .freeze:
-                mapped = 0
+            case .reverse: modeName = "reverse"
+            case .rampIn: modeName = "rampIn"
+            case .rampOut: modeName = "rampOut"
+            case .freeze: modeName = "freeze"
             }
-            return layer.trimStart + min(max(mapped, 0), 1) * sourceLen
+            let mapped = TimeRemapCurve.mapped(mode: modeName, p: p)
+            // Stay a hair inside the source: requesting the exact end time
+            // can fail and leave a black first frame on Reverse.
+            return layer.trimStart + min(max(mapped, 0), 0.999) * sourceLen
         }
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5 / Double(fps),
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5 / Double(outFPS),
                                                         preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5 / Double(fps),
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5 / Double(outFPS),
                                                        preferredTimescale: 600)
         generator.maximumSize = CGSize(width: width, height: height)
 
@@ -88,40 +92,79 @@ enum ClipBaker {
         writer.startSession(atSourceTime: .zero)
 
         let ciContext = CIContext()
+        let rgbSpace = CGColorSpaceCreateDeviceRGB()
         var lastImage: CGImage?
+        var appended = 0
         for i in 0..<frameCount {
+            // Never spin forever: bail if the writer failed or stalls.
+            var waited = 0.0
             while !input.isReadyForMoreMediaData {
+                if writer.status == .failed || writer.status == .cancelled {
+                    return false
+                }
+                if waited > 15 { writer.cancelWriting(); return false }
                 Thread.sleep(forTimeInterval: 0.005)
+                waited += 0.005
             }
             let t = CMTime(seconds: sourceTime(forOutputFrame: i),
                            preferredTimescale: 600)
             var actual = CMTime.zero
             let cg = try? generator.copyCGImage(at: t, actualTime: &actual)
             if let cg { lastImage = cg }
-            guard let image = lastImage else { continue }
             var buffer: CVPixelBuffer?
-            let attrs: [String: Any] = [
-                kCVPixelBufferCGImageCompatibilityKey as String: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
-            ]
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height,
-                                kCVPixelFormatType_32BGRA, attrs as CFDictionary,
-                                &buffer)
+            if let pool = adaptor.pixelBufferPool {
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+            }
+            if buffer == nil {
+                let attrs: [String: Any] = [
+                    kCVPixelBufferCGImageCompatibilityKey as String: true,
+                    kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+                ]
+                CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                    kCVPixelFormatType_32BGRA, attrs as CFDictionary,
+                                    &buffer)
+            }
             guard let buffer else { continue }
-            let ci = CIImage(cgImage: image)
-            let scaled = ci.transformed(by: CGAffineTransform(
-                scaleX: CGFloat(width) / max(1, ci.extent.width),
-                y: CGFloat(height) / max(1, ci.extent.height)))
-            ciContext.render(scaled, to: buffer,
-                             bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                             colorSpace: CGColorSpaceCreateDeviceRGB())
-            let pts = CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps))
-            adaptor.append(buffer, withPresentationTime: pts)
+            autoreleasepool {
+                if let image = lastImage {
+                    let ci = CIImage(cgImage: image)
+                    // Uniform scale + centre: never stretch aspect ratio.
+                    let scale = max(CGFloat(width) / max(1, ci.extent.width),
+                                    CGFloat(height) / max(1, ci.extent.height))
+                    let scaled = ci.transformed(by: CGAffineTransform(
+                        scaleX: scale, y: scale))
+                    let dx = (CGFloat(width) - scaled.extent.width) / 2 - scaled.extent.origin.x
+                    let dy = (CGFloat(height) - scaled.extent.height) / 2 - scaled.extent.origin.y
+                    let centred = scaled.transformed(by: CGAffineTransform(
+                        translationX: dx, y: dy))
+                    ciContext.render(centred, to: buffer,
+                                     bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                                     colorSpace: rgbSpace)
+                } else {
+                    // No frame yet: black frame keeps PTS continuous.
+                    ciContext.render(CIImage(color: .black)
+                                        .cropped(to: CGRect(x: 0, y: 0,
+                                                            width: width, height: height)),
+                                     to: buffer,
+                                     bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                                     colorSpace: rgbSpace)
+                }
+            }
+            let pts = CMTime(value: CMTimeValue(i), timescale: CMTimeScale(outFPS))
+            if adaptor.append(buffer, withPresentationTime: pts) {
+                appended += 1
+            } else if writer.status == .failed {
+                return false
+            }
         }
+        guard appended > 0 else { writer.cancelWriting(); return false }
         input.markAsFinished()
         let semaphore = DispatchSemaphore(value: 0)
         writer.finishWriting { semaphore.signal() }
-        semaphore.wait()
+        if semaphore.wait(timeout: .now() + 60) == .timedOut {
+            writer.cancelWriting()
+            return false
+        }
         return writer.status == .completed
     }
 }
