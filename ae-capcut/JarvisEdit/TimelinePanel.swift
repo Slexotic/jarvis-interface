@@ -511,22 +511,10 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 .accessibilityLabel(layer.locked ? "Unlock layer" : "Lock layer")
     }
 
-    private func layerRow(_ layer: JELayer,
-                          matteSourceIDs: Set<UUID>) -> some View {
-        let selected = store.selectedLayerID == layer.id
-        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Switches need >=280pt (3x44 + padding + name); below that
-        // they overflowed under trim handles (cycle 1227). Badges
-        // yield in the >=280 band where switches squeeze the name.
-        let showBadges = width >= 240 || (selected && width < 240)
-        // SOLO/MATTE/GUIDE explain the picture; never hide them on
-        // selection (150-239pt band drops only SHY/FX OFF/speed).
-        let showCriticalBadges = showBadges || selected || width >= 90
-        let eyeLabel: String = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
-        let soloLabel: String = "Solo \(layer.name)"
-        let lockLabel: String = layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)"
-        return AnyView(ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: 40)
+
+    private func layerRowContent(_ layer: JELayer, matteSourceIDs: Set<UUID>,
+                                 width: CGFloat, showBadges: Bool,
+                                 showCriticalBadges: Bool) -> some View {
             HStack(spacing: 4) {
                 Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
                 Text(layer.name)
@@ -541,33 +529,12 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 // selection is when they're needed.
                 if width >= 280 { layerSwitches(layer) }
             }
-            // Narrow clips: 20pt handle padding would leave ~4pt for
-            // the name/icon at minimum width.
-            .padding(.horizontal, width < 90 ? 4 : 20)
-            .frame(width: width, height: 40)
-            .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(selected && !audioSelected ? JETheme.accent
-                            : selected ? JETheme.accent.opacity(0.4)
-                            : Color.white.opacity(0.15),
-                            lineWidth: selected ? 2.5 : 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .bottomLeading) { keyframeDots(layer) }
-            .offset(x: CGFloat(layer.start * effPx))
-            .gesture(moveGesture(layer))
-            .onTapGesture {
-                store.selectedLayerID = layer.id; audioSelected = false
-                store.statusMessage = layer.kind == .video
-                    ? "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
-                    : layer.kind == .null
-                    ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
-                    : "\(layer.name) selected — Split above · filters in Effects tab"
-            }
-            // Short clips have no room for eye/Solo/lock switches:
-            // long-press reaches them at any width.
-            .contextMenu {
+    }
+
+
+    @ViewBuilder
+    private func layerContextMenu(_ layer: JELayer) -> some View {
+
                 Button {
                     store.toggleEnabled(layer.id)
                 } label: {
@@ -610,44 +577,70 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 } label: {
                     Label("Delete Layer", systemImage: "trash")
                 }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(layerAccessibilityLabel(layer, matteSourceIDs: matteSourceIDs))
-            .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
-            .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
-            .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {
-                store.toggleEnabled(layer.id)
-            }
-            .accessibilityAction(named: layer.solo ? "Unsolo Layer" : "Solo Layer") {
-                store.toggleSolo(layer.id)
-            }
-            .accessibilityAction(named: layer.locked ? "Unlock Layer" : "Lock Layer") {
-                store.toggleLocked(layer.id)
-            }
-            .accessibilityAction(named: "Duplicate Layer") {
-                store.selectedLayerID = layer.id; audioSelected = false
-                store.duplicateSelected()
-            }
-            .accessibilityAction(named: "Delete Layer") {
-                store.deleteLayer(layer.id)
-            }
-            .accessibilityAction(named: layer.guideLayer ? "Unguide Layer" : "Guide Layer") {
-                store.toggleGuideLayer(layer.id)
-            }
-            .accessibilityAction(named: layer.shy ? "Unshy Layer" : "Shy Layer") {
-                store.toggleShy(layer.id)
-            }
-            .accessibilityHint("Swipe up or down to move in time")
-            .accessibilityAdjustableAction { direction in
-                // Select moved layer: toolbar Delete must hit it,
-                // not a previously selected song (cycle 1254).
-                store.selectedLayerID = layer.id; audioSelected = false
-                let step = direction == .increment ? 0.1 : -0.1
-                store.updateLayer(layer.id) {
-                    $0.start = min(max(0, 3600 - $0.duration), max(0, $0.start + step))
                 }
+
+
+    private func layerClip(_ layer: JELayer, matteSourceIDs: Set<UUID>,
+                           width: CGFloat, selected: Bool,
+                           showBadges: Bool,
+                           showCriticalBadges: Bool) -> some View {
+            layerRowContent(layer, matteSourceIDs: matteSourceIDs,
+                            width: width, showBadges: showBadges,
+                            showCriticalBadges: showCriticalBadges)
+            // Narrow clips: 20pt handle padding would leave ~4pt for
+            // the name/icon at minimum width.
+            .padding(.horizontal, width < 90 ? 4 : 20)
+            .frame(width: width, height: 40)
+            .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(selected && !audioSelected ? JETheme.accent
+                            : selected ? JETheme.accent.opacity(0.4)
+                            : Color.white.opacity(0.15),
+                            lineWidth: selected ? 2.5 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomLeading) { keyframeDots(layer) }
+            .offset(x: CGFloat(layer.start * effPx))
+            .gesture(moveGesture(layer))
+            .onTapGesture {
+                store.selectedLayerID = layer.id; audioSelected = false
+                store.statusMessage = layer.kind == .video
+                    ? "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
+                    : layer.kind == .null
+                    ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
+                    : "\(layer.name) selected — Split above · filters in Effects tab"
             }
-            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+            // Short clips have no room for eye/Solo/lock switches:
+            // long-press reaches them at any width.
+            .contextMenu { layerContextMenu(layer) }
+            .modifier(LayerA11y(store: store, layer: layer,
+                                label: layerAccessibilityLabel(
+                                    layer, matteSourceIDs: matteSourceIDs),
+                                selected: selected,
+                                audioSelected: $audioSelected))
+    }
+
+    private func layerRow(_ layer: JELayer,
+                          matteSourceIDs: Set<UUID>) -> some View {
+        let selected = store.selectedLayerID == layer.id
+        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
+        // Switches need >=280pt (3x44 + padding + name); below that
+        // they overflowed under trim handles (cycle 1227). Badges
+        // yield in the >=280 band where switches squeeze the name.
+        let showBadges = width >= 240 || (selected && width < 240)
+        // SOLO/MATTE/GUIDE explain the picture; never hide them on
+        // selection (150-239pt band drops only SHY/FX OFF/speed).
+        let showCriticalBadges = showBadges || selected || width >= 90
+        let eyeLabel: String = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
+        let soloLabel: String = "Solo \(layer.name)"
+        let lockLabel: String = layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)"
+        return AnyView(ZStack(alignment: .topLeading) {
+            Color.clear.frame(height: 40)
+            layerClip(layer, matteSourceIDs: matteSourceIDs,
+                      width: width, selected: selected,
+                      showBadges: showBadges,
+                      showCriticalBadges: showCriticalBadges)
             trimHandle(layer, left: true)
                 .offset(x: CGFloat(layer.start * effPx))
             trimHandle(layer, left: false)
@@ -989,3 +982,52 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             )
     }
 }
+
+private struct LayerA11y: ViewModifier {
+    let store: ProjectStore
+    let layer: JELayer
+    let label: String
+    let selected: Bool
+    @Binding var audioSelected: Bool
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(label)
+            .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
+            .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
+            .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {
+                store.toggleEnabled(layer.id)
+            }
+            .accessibilityAction(named: layer.solo ? "Unsolo Layer" : "Solo Layer") {
+                store.toggleSolo(layer.id)
+            }
+            .accessibilityAction(named: layer.locked ? "Unlock Layer" : "Lock Layer") {
+                store.toggleLocked(layer.id)
+            }
+            .accessibilityAction(named: "Duplicate Layer") {
+                store.selectedLayerID = layer.id; audioSelected = false
+                store.duplicateSelected()
+            }
+            .accessibilityAction(named: "Delete Layer") {
+                store.deleteLayer(layer.id)
+            }
+            .accessibilityAction(named: layer.guideLayer ? "Unguide Layer" : "Guide Layer") {
+                store.toggleGuideLayer(layer.id)
+            }
+            .accessibilityAction(named: layer.shy ? "Unshy Layer" : "Shy Layer") {
+                store.toggleShy(layer.id)
+            }
+            .accessibilityHint("Swipe up or down to move in time")
+            .accessibilityAdjustableAction { direction in
+                // Select moved layer: toolbar Delete must hit it,
+                // not a previously selected song (cycle 1254).
+                store.selectedLayerID = layer.id; audioSelected = false
+                let step = direction == .increment ? 0.1 : -0.1
+                store.updateLayer(layer.id) {
+                    $0.start = min(max(0, 3600 - $0.duration), max(0, $0.start + step))
+                }
+            }
+            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
