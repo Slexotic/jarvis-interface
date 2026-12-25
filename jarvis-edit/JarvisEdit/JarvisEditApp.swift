@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import UIKit
 
 @main
 struct JarvisEditApp: App {
@@ -7,10 +8,23 @@ struct JarvisEditApp: App {
 
     init() {
         // Preview audio must play even with the silent switch on.
+        // Category only at launch: activating here would interrupt
+        // the user's music/podcast just for opening the app.
+        // Activation happens on first play (ContentView.togglePlay).
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
         // CI gate only: renders every effect/blend/matte and logs results.
         AESelfTest.runIfRequested()
+        // Sweep orphaned partial exports from a kill/crash
+        // mid-render (prune otherwise only ran on success).
+        DispatchQueue.global(qos: .utility).async {
+            Exporter.pruneOldExports(keeping: [], maxKeep: 5)
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: nil) { _ in
+            EffectEngine.purgeCaches()
+            CompositionBuilder.purgeCaches()
+        }
     }
 
     var body: some Scene {
@@ -30,6 +44,7 @@ enum JETheme {
     static let panelLight = Color(red: 0.24, green: 0.24, blue: 0.25)     // #3D3D40
     static let border = Color.white.opacity(0.14)
     static let accent = Color(red: 0.30, green: 0.60, blue: 1.0)          // selection blue
+    static let accentDark = Color(red: 0.15, green: 0.38, blue: 0.80)     // white-label buttons (4.5:1+)
     static let accent2 = Color(red: 0.55, green: 0.45, blue: 1.0)
     static let textDim = Color(white: 0.66)
     static let beat = Color(red: 1.0, green: 0.45, blue: 0.35)
@@ -54,7 +69,7 @@ struct PanelHeader: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 3)
             .background(JETheme.panelLight)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(JETheme.accent).frame(height: 2)
@@ -65,5 +80,7 @@ struct PanelHeader: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(JETheme.border).frame(height: 1)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }

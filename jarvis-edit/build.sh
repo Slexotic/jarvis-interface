@@ -7,14 +7,18 @@ cd "$(dirname "$0")"
 
 # App icon ships as base64 text (snapshot pushes are UTF-8 only); decode it.
 ICON_DIR="JarvisEdit/Assets.xcassets/AppIcon.appiconset"
-if [ ! -f "$ICON_DIR/icon-1024.png" ] && [ -f "$ICON_DIR/icon-1024.png.b64" ]; then
-  base64 -D -i "$ICON_DIR/icon-1024.png.b64" -o "$ICON_DIR/icon-1024.png" 2>/dev/null \
-    || base64 -d "$ICON_DIR/icon-1024.png.b64" > "$ICON_DIR/icon-1024.png"
+# .b64 is the source of truth (snapshot pushes exclude the PNG):
+# always decode over any stale PNG so an icon update can't ship old art.
+if [ -f "$ICON_DIR/icon-1024.png.b64" ]; then
+  # Decode to temp + mv: a corrupt .b64 must not truncate a good PNG.
+  base64 -D -i "$ICON_DIR/icon-1024.png.b64" -o "$ICON_DIR/icon-1024.png.tmp" 2>/dev/null \
+    || base64 -d "$ICON_DIR/icon-1024.png.b64" > "$ICON_DIR/icon-1024.png.tmp"
+  mv "$ICON_DIR/icon-1024.png.tmp" "$ICON_DIR/icon-1024.png"
 fi
 
 # --- Pure-logic unit tests (gate: failure fails the build) ---
 echo "== AE unit tests ==" | tee /tmp/ae-tests.log
-if ! swiftc -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/ae-tests >> /tmp/ae-tests.log 2>&1; then
+if ! swiftc -swift-version 5 -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/ae-tests >> /tmp/ae-tests.log 2>&1; then
   echo "::error::unit test compile failed: $(grep -m5 'error:' /tmp/ae-tests.log | tr '\n' ' ' | cut -c1-900)"
   exit 1
 fi
@@ -29,6 +33,19 @@ if ! command -v xcodegen >/dev/null 2>&1; then
 fi
 
 xcodegen generate
+
+# Clean derived data: a leftover Assets.car/AppIcon from a previous
+# build must never satisfy the icon gate for a broken current build.
+rm -rf build build-sim Payload
+# Icon source must be exactly 1024x1024.
+if command -v sips >/dev/null 2>&1; then
+  IW=$(sips -g pixelWidth "$ICON_DIR/icon-1024.png" 2>/dev/null | awk '/pixelWidth/{print $2}') || IW=""
+  IH=$(sips -g pixelHeight "$ICON_DIR/icon-1024.png" 2>/dev/null | awk '/pixelHeight/{print $2}') || IH=""
+  if [ "$IW" != "1024" ] || [ "$IH" != "1024" ]; then
+    echo "ICON GATE FAILED: icon-1024.png is ${IW}x${IH}, need 1024x1024"
+    exit 1
+  fi
+fi
 
 xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   -configuration Release -sdk iphoneos \
@@ -47,12 +64,34 @@ if [ ! -f build/Build/Products/Release-iphoneos/JarvisEdit.app/Assets.car ]; the
   ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
   exit 1
 fi
-echo "icon gate passed: Assets.car present"
+if ! ls build/Build/Products/Release-iphoneos/JarvisEdit.app/AppIcon*.png >/dev/null 2>&1; then
+  echo "ICON GATE FAILED: no AppIcon png in JarvisEdit.app"
+  ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
+  exit 1
+fi
+echo "icon gate passed: Assets.car + AppIcon png present"
+
+# Info.plist gate: verify generated bundle metadata, not just the
+# project.yml declarations (a dropped Photos key crashes on-device).
+APP=build/Build/Products/Release-iphoneos/JarvisEdit.app
+BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist" 2>/dev/null || true)
+[ "$BID" = "com.exotic.afteredit" ] || { echo "PLIST GATE FAILED: bundle id $BID"; exit 1; }
+MINOS=$(plutil -extract MinimumOSVersion raw "$APP/Info.plist" 2>/dev/null || true)
+[ "$MINOS" = "16.0" ] || { echo "PLIST GATE FAILED: MinimumOSVersion $MINOS"; exit 1; }
+PHOTO_ADD=$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$APP/Info.plist" 2>/dev/null || true)
+[ -n "$PHOTO_ADD" ] || { echo "PLIST GATE FAILED: NSPhotoLibraryAddUsageDescription empty"; exit 1; }
+EXEC_NAME=$(plutil -extract CFBundleExecutable raw "$APP/Info.plist" 2>/dev/null || true)
+[ -x "$APP/$EXEC_NAME" ] || { echo "PLIST GATE FAILED: executable $EXEC_NAME missing/not executable"; exit 1; }
+UTI=$(plutil -extract UTImportedTypeDeclarations.0.UTTypeIdentifier raw "$APP/Info.plist" 2>/dev/null || true)
+[ "$UTI" = "com.exotic.cube" ] || { echo "PLIST GATE FAILED: cube UTI declaration missing ($UTI)"; exit 1; }
+echo "plist gate passed: $BID iOS $MINOS"
 
 rm -rf Payload AE-unsigned.ipa
 mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
 zip -r AE-unsigned.ipa Payload
+unzip -t AE-unsigned.ipa >/dev/null || { echo "IPA GATE FAILED: zip corrupt"; exit 1; }
+unzip -l AE-unsigned.ipa | grep -q 'Payload/JarvisEdit.app/Info.plist' || { echo "IPA GATE FAILED: Info.plist not in Payload"; exit 1; }
 echo "Built AE-unsigned.ipa"
 
 # --- Simulator launch test (gate: failure fails the build) ---
@@ -62,39 +101,58 @@ echo "Built AE-unsigned.ipa"
 {
   echo "== simulator launch test $(date) =="
   xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
-    -configuration Debug -sdk iphonesimulator \
+    -configuration Release -sdk iphonesimulator \
     -derivedDataPath build-sim \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-    build
-  echo "sim build exit: $?"
+    build || exit 1
+  echo "sim build exit: 0"
   UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
   if [ -z "$UDID" ]; then
     UDID=$(xcrun simctl list devices available | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
   fi
   echo "simulator UDID: $UDID"
-  test -n "$UDID"
+  test -n "$UDID" || exit 1
   xcrun simctl boot "$UDID" || true
-  xcrun simctl bootstatus "$UDID" -b
-  xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app
-  echo "install exit: $?"
-  LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.exotic.afteredit)
+  xcrun simctl bootstatus "$UDID" -b || exit 1
+  # Clean-state gate: install-over preserves Documents and masks
+  # first-run/migration crashes on a reused simulator.
+  xcrun simctl uninstall "$UDID" com.exotic.afteredit || true
+  if xcrun simctl listapps "$UDID" 2>/dev/null | grep -q 'com.exotic.afteredit'; then
+    echo "SIM GATE FAILED: uninstall left AE installed (clean-state broken)"
+    exit 1
+  fi
+  xcrun simctl install "$UDID" build-sim/Build/Products/Release-iphonesimulator/JarvisEdit.app || exit 1
+  echo "install exit: 0"
+  LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.exotic.afteredit) || exit 1
   echo "launch: $LAUNCH_OUT"
   sleep 6
   # App must still be running (not crashed on launch).
-  xcrun simctl spawn "$UDID" launchctl list | grep -i afteredit
-  xcrun simctl io "$UDID" screenshot /tmp/ae-sim.png
-  echo "screenshot exit: $?"
-  ls -lh /tmp/ae-sim.png
-  test -s /tmp/ae-sim.png
+  xcrun simctl spawn "$UDID" launchctl list | grep -E '^[0-9]+[[:space:]].*afteredit' || exit 1
+  xcrun simctl io "$UDID" screenshot /tmp/ae-sim.png || exit 1
+  echo "screenshot exit: 0"
+  ls -lh /tmp/ae-sim.png || exit 1
+  test -s /tmp/ae-sim.png || exit 1
   xcrun simctl terminate "$UDID" com.exotic.afteredit || true
   # Every-effect self-test gate: renders the whole catalog in-app.
-  xcrun simctl launch "$UDID" com.exotic.afteredit -aeSelfTest
-  sleep 10
-  CONTAINER=$(xcrun simctl get_app_container "$UDID" com.exotic.afteredit data)
+  CONTAINER=$(xcrun simctl get_app_container "$UDID" com.exotic.afteredit data) || exit 1
+  rm -f "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log || exit 1
+  xcrun simctl launch "$UDID" com.exotic.afteredit -aeSelfTest || exit 1
+  # SelfTest writes a RUNNING marker first (stale-log guard), so wait
+  # for the final verdict line, not mere file existence — breaking on
+  # the marker copies "SELFTEST RUNNING" and false-fails the gate.
+  for _ in $(seq 1 120); do
+    if [ -f "$CONTAINER/Documents/selftest.log" ] \
+       && grep -qE 'ALL SELFTESTS PASSED|SELFTEST\(S\) FAILED' \
+            "$CONTAINER/Documents/selftest.log"; then
+      break
+    fi
+    sleep 1
+  done
+  test -f "$CONTAINER/Documents/selftest.log" || exit 1
   echo "app container: $CONTAINER"
-  cp "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log
+  cp "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log || exit 1
   cat /tmp/ae-selftest.log
-  grep -q "ALL SELFTESTS PASSED" /tmp/ae-selftest.log
+  grep -q "ALL SELFTESTS PASSED" /tmp/ae-selftest.log || exit 1
   echo "self-test gate passed"
   xcrun simctl terminate "$UDID" com.exotic.afteredit || true
   # Home-screen screenshot: proves the AE icon renders (not blank/default).
