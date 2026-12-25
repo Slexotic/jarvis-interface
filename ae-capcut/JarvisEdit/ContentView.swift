@@ -281,7 +281,7 @@ struct ContentView: View {
                     .onEnded { _ in dragStart = nil }
             )
         }
-        .frame(height: 330)
+        .frame(height: 285)
     }
 
     // MARK: Transport (simple, CapCut-style)
