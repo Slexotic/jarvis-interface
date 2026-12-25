@@ -702,8 +702,21 @@ enum AESelfTest {
 
     private static func bytes(of image: CIImage, context: CIContext,
                               rect: CGRect) -> [UInt8]? {
-        guard let cg = context.createCGImage(image, from: rect),
-              let data = cg.dataProvider?.data else { return nil }
-        return [UInt8](data as Data)
+        // Render into a fixed RGBA8 bitmap. Raw CGImage dataProvider
+        // bytes vary in row padding/format between the UIGraphics
+        // base image and CoreImage outputs, so count mismatch made
+        // every differs() check fail (69 selftest failures, run
+        // 51838842941) while identity checks passed only when the
+        // input image was returned untouched.
+        let w = Int(rect.width.rounded()), h = Int(rect.height.rounded())
+        guard w > 0, h > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        buffer.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            context.render(image, toBitmap: base, rowBytes: w * 4,
+                           bounds: rect, format: .RGBA8,
+                           colorSpace: CGColorSpaceCreateDeviceRGB())
+        }
+        return buffer
     }
 }
