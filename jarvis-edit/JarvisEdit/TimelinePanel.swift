@@ -264,7 +264,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                             allowAudio: Bool = false, vo: String? = nil,
                             action: @escaping () -> Void) -> some View {
         let audioBlocks = audioSelected && !allowAudio
-        Button(action: action) {
+        return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.subheadline)
                 .padding(.vertical, 6)
@@ -312,7 +312,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             let labelStride = RulerLogic.labelStride(pxPerSecond: effPx,
                                                      totalSeconds: totalSeconds)
             for sec in stride(from: 0, through: Int(totalSeconds), by: labelStride) {
-                let x = CGFloat(sec) * effPx
+                let x = CGFloat(Double(sec) * effPx)
                 var tick = Path()
                 tick.move(to: CGPoint(x: x, y: size.height))
                 tick.addLine(to: CGPoint(x: x, y: size.height - 10))
@@ -419,6 +419,33 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         case .image: return Color(red: 0.14, green: 0.45, blue: 0.38)
         case .shape: return Color(red: 0.55, green: 0.45, blue: 0.12)
         }
+    }
+
+
+    private func layerAccessibilityLabel(_ layer: JELayer,
+                                         matteSourceIDs: Set<UUID>) -> String {
+        var parts = ["\(layer.name), \(layer.kind.label)",
+                     "starts \(String(format: "%.1f", layer.start)) seconds",
+                     "\(String(format: "%.1f", layer.duration)) seconds"]
+        if layer.locked { parts.append("locked") }
+        if !layer.enabled { parts.append("hidden") }
+        if layer.solo { parts.append("soloed") }
+        if layer.guideLayer { parts.append("guide layer, not exported") }
+        if layer.matteMode != "none" { parts.append("track matte") }
+        if layer.shy { parts.append("shy") }
+        if !layer.effectsEnabled && !layer.effects.isEmpty { parts.append("effects off") }
+        if layer.speed != 1 {
+            parts.append("speed \(String(format: "%.2g", layer.speed)) times")
+        }
+        if matteSourceIDs.contains(layer.id) { parts.append("track matte source") }
+        if layer.mask != nil || !layer.extraMasks.isEmpty {
+            parts.append(layer.masksEnabled ? "masked" : "masks off")
+        }
+        if layer.blendMode != "normal" {
+            parts.append("blend \(EffectCatalog.blendModeLabel(layer.blendMode))")
+        }
+        if layer.parentID != nil { parts.append("parented") }
+        return parts.joined(separator: ", ")
     }
 
     private func layerRow(_ layer: JELayer,
@@ -569,7 +596,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("\(layer.name), \(layer.kind.label), starts \(String(format: "%.1f", layer.start)) seconds, \(String(format: "%.1f", layer.duration)) seconds\(layer.locked ? ", locked" : "")\(layer.enabled ? "" : ", hidden")\(layer.solo ? ", soloed" : "")\(layer.guideLayer ? ", guide layer, not exported" : "")\(layer.matteMode != "none" ? ", track matte" : "")\(layer.shy ? ", shy" : "")\(!layer.effectsEnabled && !layer.effects.isEmpty ? ", effects off" : "")\(layer.speed != 1 ? ", speed \(String(format: "%.2g", layer.speed)) times" : "")\(matteSourceIDs.contains(layer.id) ? ", track matte source" : "")\((layer.mask != nil || !layer.extraMasks.isEmpty) ? (layer.masksEnabled ? ", masked" : ", masks off") : "")\(layer.blendMode != "normal" ? ", blend \(EffectCatalog.blendModeLabel(layer.blendMode))" : "")\(layer.parentID != nil ? ", parented" : "")")
+            .accessibilityLabel(layerAccessibilityLabel(layer, matteSourceIDs: matteSourceIDs))
             .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
             .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
             .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {

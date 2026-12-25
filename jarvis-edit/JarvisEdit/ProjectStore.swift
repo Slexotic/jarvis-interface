@@ -301,12 +301,12 @@ final class ProjectStore: ObservableObject {
     // Created once: mediaURL is called per layer per rebuild,
     // createDirectory per call was syscall churn in hot paths.
     static let mediaDir: URL = {
-        let d = Self.documents.appendingPathComponent("Media", isDirectory: true)
+        let d = ProjectStore.documents.appendingPathComponent("Media", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
     static let exportsDir: URL = {
-        var d = Self.documents.appendingPathComponent("Exports", isDirectory: true)
+        var d = ProjectStore.documents.appendingPathComponent("Exports", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         // Re-renderable multi-GB MP4s must not inflate iCloud backup.
         var values = URLResourceValues()
@@ -971,7 +971,7 @@ final class ProjectStore: ObservableObject {
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
             sourceFPS = fps
             let px = abs(size.width) * abs(size.height)
-            if px > 3840 * 2160 * 1.1 || px * Double(fps) > 3840 * 2160 * 120 {
+            if px > 3840 * 2160 * 1.1 || Double(px) * Double(fps) > 3840 * 2160 * 120 {
                 tooBigNote = "\(Int(abs(size.width)))x\(Int(abs(size.height))) at \(Int(fps))fps is too large for this phone — export it at 4K/60 or lower first"
             }
         }
@@ -1735,10 +1735,10 @@ final class ProjectStore: ObservableObject {
                     selectedLayer?.keyframes[$0.rawValue] ?? [],
                     local: local) == nil
         }
-        let existing = axes.compactMap {
-            Self.nearestKeyframeIndex(layer.keyframes[$0.rawValue] ?? [],
-                                      local: local)
-                .map { (layer.keyframes[$0.rawValue] ?? [])[$0].time }
+        let existing = axes.compactMap { axis -> Double? in
+            let track = layer.keyframes[axis.rawValue] ?? []
+            return Self.nearestKeyframeIndex(track, local: local)
+                .map { track[$0].time }
         }.first
         statusMessage = capped
             ? "Keyframe limit reached (2000) for this track"
@@ -2581,7 +2581,8 @@ final class ProjectStore: ObservableObject {
         let songFile = audio.fileName
         statusMessage = "Detecting beats…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let buckets = min(20000, max(400, Int(min(duration.isFinite ? max(duration, 0) : 0, 400) * 50)))
+            let cappedDur: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets = min(20000, max(400, Int(cappedDur * 50)))
             let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             let found = BeatDetection.beats(fromPeaks: peaks, duration: duration)
             DispatchQueue.main.async {
@@ -2660,7 +2661,8 @@ final class ProjectStore: ObservableObject {
         let duration = audio.sourceDuration
         statusMessage = "Converting audio to keyframes…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let buckets = min(20000, max(400, Int(min(duration.isFinite ? max(duration, 0) : 0, 400) * 50)))
+            let cappedDur: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets = min(20000, max(400, Int(cappedDur * 50)))
             let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             DispatchQueue.main.async {
                 if self?.convertScanFlag === scanFlag {
