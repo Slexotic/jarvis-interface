@@ -1735,9 +1735,18 @@ final class ProjectStore: ObservableObject {
                     selectedLayer?.keyframes[$0.rawValue] ?? [],
                     local: local) == nil
         }
+        let existing = axes.compactMap {
+            Self.nearestKeyframeIndex(layer.keyframes[$0.rawValue] ?? [],
+                                      local: local)
+                .map { (layer.keyframes[$0.rawValue] ?? [])[$0].time }
+        }.first
         statusMessage = capped
             ? "Keyframe limit reached (2000) for this track"
-            : String(format: "%@ keyframe set at %.2fs", p.label, layer.start + local)
+            : existing.map {
+                String(format: "%@ keyframe already at %.2fs",
+                       p.label, layer.start + $0)
+              } ?? String(format: "%@ keyframe set at %.2fs",
+                          p.label, layer.start + local)
     }
 
     /// Retime a keyframe to the playhead (beat-sync move): value and
@@ -1901,7 +1910,8 @@ final class ProjectStore: ObservableObject {
                : selected.guideLayer ? " — Guide Layer, preview only"
                : anySoloFx && !selected.solo
                    ? " — another layer is soloed" : "")
-        if spec.name.contains("on layer start"), let layer = selectedLayer,
+        if spec.name.contains("on layer start") || type == "dip"
+            || type == "fadeInOut", let layer = selectedLayer,
            playhead - layer.start > 0.5 || playhead < layer.start {
             requestPause()
             playhead = layer.start
@@ -1991,9 +2001,16 @@ final class ProjectStore: ObservableObject {
         let capped = (selectedLayer?.keyframes[key]?.count ?? 0) >= 2000
             && Self.nearestKeyframeIndex(
                 selectedLayer?.keyframes[key] ?? [], local: local) == nil
+        let existingFx = Self.nearestKeyframeIndex(layer.keyframes[key] ?? [],
+                                                   local: local)
+            .map { (layer.keyframes[key] ?? [])[$0].time }
         statusMessage = capped
             ? "Keyframe limit reached (2000) for this track"
-            : String(format: "Effect keyframe set at %.2fs", layer.start + local)
+            : existingFx.map {
+                String(format: "Effect keyframe already at %.2fs",
+                       layer.start + $0)
+              } ?? String(format: "Effect keyframe set at %.2fs",
+                          layer.start + local)
     }
 
     func deleteEffectKeyframe(effectID: UUID, param: String, id: UUID) {
