@@ -84,7 +84,7 @@ struct TimelinePanel: View {
                         if let audio = store.project.audio {
                             audioRow(audio)
                         }
-                        Color.clear.frame(height: 30)
+                        Color.clear.frame(height: 18)
                     }
                     .frame(width: contentWidth, alignment: .leading)
                     playheadLine
@@ -126,7 +126,7 @@ struct TimelinePanel: View {
                     pxPerSecond = max(floor, pxPerSecond * 0.8)
                 } label: {
                     Image(systemName: "minus.magnifyingglass")
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 38, minHeight: 38)
                         .contentShape(Rectangle())
                 }
                 .foregroundColor(JETheme.textDim)
@@ -144,7 +144,7 @@ struct TimelinePanel: View {
                     pxPerSecond = min(cap, pxPerSecond * 1.25)
                 } label: {
                     Image(systemName: "plus.magnifyingglass")
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 38, minHeight: 38)
                         .contentShape(Rectangle())
                 }
                 .foregroundColor(JETheme.textDim)
@@ -171,7 +171,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
     // MARK: Toolbar
     private var toolbar: some View {
         ScrollView(.horizontal, showsIndicators: true) {
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Menu {
                     Button { onImportVideo() } label: {
                         Label("Video / Image from Photos", systemImage: "photo.on.rectangle")
@@ -198,7 +198,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 } label: {
                     Label("Add", systemImage: "plus.circle.fill")
                         .font(.subheadline.bold())
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .frame(minHeight: 38).contentShape(Rectangle())
                 }
                 toolButton("Split", "scissors", vo: "Split \(store.selectedLayer?.name ?? "layer") at playhead") { store.splitSelectedAtPlayhead() }
                 toolButton("Delete", "trash", allowAudio: true, vo: audioSelected ? "Delete song \(store.project.audio?.name ?? "")" : "Delete layer \(store.selectedLayer?.name ?? "")") {
@@ -223,7 +223,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 } label: {
                     Label(hideShy ? "Shy Hidden" : "Hide Shy", systemImage: hideShy ? "eye.slash.fill" : "eye.slash")
                         .font(.subheadline)
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .frame(minHeight: 38).contentShape(Rectangle())
                 }
                 .foregroundColor(hideShy ? JETheme.accent : JETheme.textDim)
                 .accessibilityLabel(hideShy ? "Shy Hidden — show shy layers" : "Hide Shy — hide shy layers")
@@ -238,7 +238,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 } label: {
                     Label("Transition FX", systemImage: "arrow.left.arrow.right")
                         .font(.subheadline)
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .frame(minHeight: 38).contentShape(Rectangle())
                 }
                 toolButton("Duplicate", "plus.square.on.square", vo: "Duplicate \(store.selectedLayer?.name ?? "layer")") { store.duplicateSelected() }
                 toolButton("Bring Forward", "arrow.up", vo: "Bring \(store.selectedLayer?.name ?? "layer") forward") { store.moveSelected(front: true) }
@@ -247,7 +247,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                     Text("Blend Mode · Track Matte · Mask → Effects")
                         .font(.caption2).foregroundColor(JETheme.accent)
                         .fixedSize()
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .frame(minHeight: 38).contentShape(Rectangle())
                 }
                 .disabled(store.selectedLayerID == nil || audioSelected)
                 .opacity(store.selectedLayerID == nil || audioSelected ? 0.4 : 1)
@@ -358,7 +358,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 context.stroke(marker, with: .color(JETheme.beat), lineWidth: 2)
             }
         }
-        .frame(width: contentWidth, height: 44)  // scrub target (44pt)
+        .frame(width: contentWidth, height: 30)  // scrub ruler
         .contentShape(Rectangle())
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(JETheme.border, lineWidth: 1))
@@ -432,7 +432,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         // selection (150-239pt band drops only SHY/FX OFF/speed).
         let showCriticalBadges = showBadges || selected || width >= 90
         return ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: 46)
+            Color.clear.frame(height: 40)
             HStack(spacing: 4) {
                 Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
                 Text(layer.name)
@@ -475,13 +475,13 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 Button { audioSelected = false; store.toggleEnabled(layer.id) } label: {
                     Image(systemName: layer.enabled ? "eye.fill" : "eye.slash")
                         .font(.caption2)
-                        .frame(width: 44, height: 46)
+                        .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(layer.enabled ? "Hide \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Show \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
                 Button { audioSelected = false; store.toggleSolo(layer.id) } label: {
                     Text("S").font(.caption2.bold())
-                        .frame(width: 44, height: 46)
+                        .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.solo ? .yellow : .white.opacity(0.92))
                 }
@@ -490,7 +490,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 Button { audioSelected = false; store.toggleLocked(layer.id) } label: {
                     Image(systemName: layer.locked ? "lock.fill" : "lock.open")
                         .font(.caption2)
-                        .frame(width: 44, height: 46)
+                        .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.locked ? .orange : .white.opacity(0.92))
                 }
@@ -500,7 +500,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             // Narrow clips: 20pt handle padding would leave ~4pt for
             // the name/icon at minimum width.
             .padding(.horizontal, width < 90 ? 4 : 20)
-            .frame(width: width, height: 46)
+            .frame(width: width, height: 40)
             .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
@@ -609,7 +609,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             trimHandle(layer, left: false)
                 .offset(x: CGFloat(layer.start * effPx) + max(18, CGFloat(layer.duration * effPx) - 18))
         }
-        .frame(width: contentWidth, height: 46, alignment: .topLeading)
+        .frame(width: contentWidth, height: 40, alignment: .topLeading)
     }
 
     private func keyframeDots(_ layer: JELayer) -> some View {
@@ -667,7 +667,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             WaveformView(peaks: waveformPeaks)
                 .frame(width: max(28, min(contentWidth + CGFloat(audio.trimStart * effPx),
                                           CGFloat(audio.sourceDuration * effPx))),
-                       height: 44)
+                       height: 38)
                 .offset(x: -CGFloat(audio.trimStart * effPx))
             HStack(spacing: 4) {
                 Image(systemName: "music.note").font(.caption2).accessibilityHidden(true)
@@ -682,7 +682,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             }
             .padding(.horizontal, 8)
         }
-        .frame(width: max(44, CGFloat(dur * effPx)), height: 44)
+        .frame(width: max(44, CGFloat(dur * effPx)), height: 38)
         .background(Color(red: 0.14, green: 0.45, blue: 0.30))
         .task(id: waveformStamp) {
             waveformPeaks = []
@@ -770,7 +770,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                     store.flushUndoStep()
                 }
         )
-        .frame(width: contentWidth, height: 44, alignment: .leading)
+        .frame(width: contentWidth, height: 38, alignment: .leading)
     }
 
     // MARK: Gestures
@@ -817,7 +817,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
     private func trimHandle(_ layer: JELayer, left: Bool) -> some View {
         RoundedRectangle(cornerRadius: 3)
             .fill(Color.white.opacity(0.25))
-            .frame(width: 18, height: 46)
+            .frame(width: 18, height: 40)
             .overlay(
                 Image(systemName: left ? "chevron.compact.left" : "chevron.compact.right")
                     .font(.caption2)

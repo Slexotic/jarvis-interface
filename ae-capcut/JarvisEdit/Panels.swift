@@ -114,7 +114,7 @@ struct TransformPanel: View {
             VStack(spacing: 0) {
                 PanelHeader(title: "Edit / Keyframe", subtitle: layer.name)
                 ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 9) {
                     header(layer)
                     layerSwitches(layer)
                     if layer.locked {
@@ -202,7 +202,7 @@ struct TransformPanel: View {
                     .disabled(layer.locked)
                     .opacity(layer.locked ? 0.45 : 1)
                 }
-                .padding(14)
+                .padding(10)
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -321,7 +321,7 @@ struct TransformPanel: View {
     }
 
     private func layerSwitches(_ layer: JELayer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 18) {
                 Toggle(isOn: Binding(
                     get: { layer.solo },
@@ -487,7 +487,7 @@ struct TransformPanel: View {
     }
 
     private func shapeControls(_ layer: JELayer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             Picker("Shape", selection: Binding(
                 get: { layer.shapeType },
                 set: { v in store.updateSelectedDiscrete { $0.shapeType = v } })) {
@@ -526,7 +526,7 @@ struct TransformPanel: View {
 
     private func textControls(_ layer: JELayer) -> some View {
         // 10/10 ViewBuilder children — Group any new rows.
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             TextField("Text", text: Binding(
                 get: { layer.text },
                 set: { v in store.updateSelected { $0.text = String(v.prefix(2000)) } }),
@@ -658,7 +658,7 @@ struct TransformPanel: View {
     }
 
     private func clipControls(_ layer: JELayer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("Speed (Time Stretch)").foregroundColor(JETheme.textDim)
                 Spacer()
@@ -1128,7 +1128,7 @@ struct GraphEditorSheet: View {
           // ScrollView: fixed stack clipped presets/caption at
           // accessibility Dynamic Type sizes.
           ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: 10) {
                 if let layer = store.selectedLayer,
                    let kfs = layer.keyframes[property.rawValue],
                    kfs.count >= 2 {
@@ -1194,7 +1194,7 @@ struct GraphEditorSheet: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            .padding(18)
+            .padding(12)
             .frame(maxWidth: .infinity)
           }
             .background(JETheme.background.ignoresSafeArea())
@@ -1461,7 +1461,7 @@ struct EffectControlsPanel: View {
             VStack(spacing: 0) {
                 PanelHeader(title: "Effects / Adjust", subtitle: layer.name)
                 ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         Image(systemName: layer.kind.icon).foregroundColor(JETheme.accent)
                             .accessibilityHidden(true)
@@ -1619,7 +1619,7 @@ struct EffectControlsPanel: View {
                     }
                     }
                 }
-                .padding(14)
+                .padding(10)
                 .disabled(layer.locked)
                 .opacity(layer.locked ? 0.45 : 1)
                 }
@@ -1850,7 +1850,7 @@ struct EffectControlsPanel: View {
     }
 
     private func blendAndMask(_ layer: JELayer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("Blend Mode").foregroundColor(JETheme.textDim)
                 Spacer()
@@ -3076,7 +3076,7 @@ struct ExportView: View {
         NavigationStack {
           // ScrollView: fixed stack clipped at accessibility sizes.
           ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 12) {
                 Image(systemName: "film")
                     .accessibilityHidden(true)
                     .font(.system(size: 44))
