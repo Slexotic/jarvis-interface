@@ -1,0 +1,29 @@
+name: JarvisEdit
+options:
+  bundleIdPrefix: com.exotic
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  JarvisEdit:
+    type: application
+    platform: iOS
+    sources:
+      - JarvisEdit
+    info:
+      path: JarvisEdit/Info.plist
+      properties:
+        CFBundleDisplayName: Jarvis Edit
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryUsageDescription: Jarvis Edit imports the clips you pick for your edits.
+        NSPhotoLibraryAddUsageDescription: Jarvis Edit saves your finished edits to Photos.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exotic.jarvisedit
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

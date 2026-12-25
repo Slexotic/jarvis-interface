@@ -1,0 +1,366 @@
+import Foundation
+import AVFoundation
+import Combine
+import SwiftUI
+
+/// Owns the project, persistence, media files and all editing operations.
+final class ProjectStore: ObservableObject {
+    @Published var project: JEProject {
+        didSet { scheduleSave() }
+    }
+    @Published var selectedLayerID: UUID? = nil
+    @Published var playhead: Double = 0
+    @Published var statusMessage: String = ""
+
+    private var saveWork: DispatchWorkItem?
+
+    init() {
+        if let loaded = Self.loadProject() {
+            project = loaded
+        } else {
+            project = JEProject()
+        }
+        selectedLayerID = project.layers.first?.id
+    }
+
+    // MARK: Paths
+    static var documents: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    static var mediaDir: URL {
+        let d = documents.appendingPathComponent("Media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static var exportsDir: URL {
+        let d = documents.appendingPathComponent("Exports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    func mediaURL(_ fileName: String) -> URL {
+        Self.mediaDir.appendingPathComponent(fileName)
+    }
+
+    // MARK: Persistence
+    private static var projectFile: URL { documents.appendingPathComponent("project.json") }
+
+    private static func loadProject() -> JEProject? {
+        guard let data = try? Data(contentsOf: projectFile) else { return nil }
+        return try? JSONDecoder().decode(JEProject.self, from: data)
+    }
+
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let snapshot = project
+        let work = DispatchWorkItem {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.projectFile, options: .atomic)
+            }
+        }
+        saveWork = work
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    func saveNow() {
+        if let data = try? JSONEncoder().encode(project) {
+            try? data.write(to: Self.projectFile, options: .atomic)
+        }
+    }
+
+    // MARK: Selection helpers
+    var selectedLayer: JELayer? {
+        guard let id = selectedLayerID else { return nil }
+        return project.layers.first { $0.id == id }
+    }
+    func layerIndex(_ id: UUID) -> Int? { project.layers.firstIndex { $0.id == id } }
+
+    func updateLayer(_ id: UUID, _ mutate: (inout JELayer) -> Void) {
+        guard let i = layerIndex(id) else { return }
+        mutate(&project.layers[i])
+    }
+    func updateSelected(_ mutate: (inout JELayer) -> Void) {
+        guard let id = selectedLayerID else { return }
+        updateLayer(id, mutate)
+    }
+
+    // MARK: Import
+    /// Copy an external file into Media, return stored file name.
+    func copyIntoMedia(_ source: URL) throws -> String {
+        let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension
+        let name = UUID().uuidString + "." + ext
+        let dest = Self.mediaDir.appendingPathComponent(name)
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        try FileManager.default.copyItem(at: source, to: dest)
+        return name
+    }
+
+    func addVideoLayer(fileName: String, displayName: String) async {
+        let url = mediaURL(fileName)
+        let asset = AVURLAsset(url: url)
+        let dur = (try? await asset.load(.duration).seconds) ?? 0
+        await MainActor.run {
+            var layer = JELayer(name: displayName, kind: .video)
+            layer.mediaFileName = fileName
+            layer.sourceDuration = dur
+            // Append after the last video clip on the timeline (fan-edit flow),
+            // or at the playhead if the timeline is empty.
+            let lastEnd = project.layers.filter { $0.kind == .video }.map { $0.end }.max()
+            layer.start = lastEnd ?? 0
+            layer.duration = max(0.2, dur)
+            layer.transform.positionX = Double(project.width) / 2
+            layer.transform.positionY = Double(project.height) / 2
+            project.layers.insert(layer, at: 0)
+            selectedLayerID = layer.id
+            statusMessage = "Added \(displayName)"
+        }
+    }
+
+    func setAudio(fileName: String, displayName: String) async {
+        let url = mediaURL(fileName)
+        let asset = AVURLAsset(url: url)
+        let dur = (try? await asset.load(.duration).seconds) ?? 0
+        await MainActor.run {
+            project.audio = JEAudio(fileName: fileName, name: displayName, sourceDuration: dur)
+            statusMessage = "Song set: \(displayName)"
+        }
+    }
+
+    // MARK: Layer creation
+    func addTextLayer() {
+        var layer = JELayer(name: "Text", kind: .text)
+        layer.start = playhead
+        layer.duration = 2
+        layer.transform.positionX = Double(project.width) / 2
+        layer.transform.positionY = Double(project.height) / 2
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+    }
+
+    func addAdjustmentLayer() {
+        var layer = JELayer(name: "Adjustment Layer", kind: .adjustment)
+        layer.start = playhead
+        layer.duration = max(1, project.duration - playhead)
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+    }
+
+    func addSolidLayer() {
+        var layer = JELayer(name: "Solid", kind: .solid)
+        layer.start = playhead
+        layer.duration = 2
+        layer.transform.positionX = Double(project.width) / 2
+        layer.transform.positionY = Double(project.height) / 2
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+    }
+
+    func addNullLayer() {
+        var layer = JELayer(name: "Null Object", kind: .null)
+        layer.start = playhead
+        layer.duration = max(1, project.duration - playhead)
+        layer.transform.positionX = Double(project.width) / 2
+        layer.transform.positionY = Double(project.height) / 2
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+    }
+
+    // MARK: Layer operations
+    func deleteSelected() {
+        guard let id = selectedLayerID else { return }
+        project.layers.removeAll { $0.id == id }
+        selectedLayerID = project.layers.first?.id
+    }
+
+    func duplicateSelected() {
+        guard let layer = selectedLayer, let i = layerIndex(layer.id) else { return }
+        var copy = layer
+        copy.id = UUID()
+        copy.name = layer.name + " copy"
+        copy.start = layer.end
+        for key in copy.keyframes.keys {
+            copy.keyframes[key] = copy.keyframes[key]?.map { kf in
+                var k = kf; k.id = UUID(); return k
+            }
+        }
+        copy.effects = copy.effects.map { e in var c = e; c.id = UUID(); return c }
+        project.layers.insert(copy, at: i)
+        selectedLayerID = copy.id
+    }
+
+    /// Split selected layer at the playhead, keyframes divided correctly.
+    func splitSelectedAtPlayhead() {
+        guard let layer = selectedLayer, let i = layerIndex(layer.id) else { return }
+        let t = playhead
+        guard t > layer.start + 0.05, t < layer.end - 0.05 else {
+            statusMessage = "Move the playhead inside the clip to split"
+            return
+        }
+        let local = t - layer.start
+        var first = layer
+        var second = layer
+        second.id = UUID()
+        first.duration = local
+        second.start = t
+        second.duration = layer.duration - local
+        second.trimStart = layer.trimStart + local * layer.speed
+
+        for p in TransformProperty.allCases {
+            let key = p.rawValue
+            guard let kfs = layer.keyframes[key], !kfs.isEmpty else { continue }
+            let valueAtSplit = layer.value(p, atLocalTime: local)
+            var firstKfs = kfs.filter { $0.time < local }
+            firstKfs.append(JEKeyframe(time: local, value: valueAtSplit, easing: .easyEase))
+            var secondKfs = [JEKeyframe(time: 0, value: valueAtSplit,
+                                        easing: kfs.last(where: { $0.time < local })?.easing ?? .easyEase)]
+            secondKfs += kfs.filter { $0.time > local }.map { kf in
+                var k = kf; k.id = UUID(); k.time -= local; return k
+            }
+            first.keyframes[key] = firstKfs
+            second.keyframes[key] = secondKfs
+        }
+        second.effects = second.effects.map { e in var c = e; c.id = UUID(); return c }
+        project.layers[i] = first
+        project.layers.insert(second, at: i)
+        selectedLayerID = second.id
+        statusMessage = "Split at \(String(format: "%.2f", t))s"
+    }
+
+    func moveSelected(front: Bool) {
+        guard let id = selectedLayerID, let i = layerIndex(id) else { return }
+        let j = front ? i - 1 : i + 1
+        guard project.layers.indices.contains(j) else { return }
+        project.layers.swapAt(i, j)
+    }
+
+    func moveLayers(from: IndexSet, to: Int) {
+        project.layers.move(fromOffsets: from, toOffset: to)
+    }
+
+    // MARK: Keyframes
+    func toggleStopwatch(_ p: TransformProperty) {
+        guard let layer = selectedLayer else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        updateSelected { l in
+            if l.keyframes[p.rawValue]?.isEmpty == false {
+                l.keyframes[p.rawValue] = nil
+            } else {
+                l.keyframes[p.rawValue] = [JEKeyframe(time: local,
+                                                       value: l.transform.value(for: p),
+                                                       easing: .easyEase)]
+            }
+        }
+    }
+
+    func setPropertyValue(_ p: TransformProperty, _ v: Double) {
+        guard let layer = selectedLayer else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        updateSelected { l in
+            if var kfs = l.keyframes[p.rawValue], !kfs.isEmpty {
+                if let idx = kfs.firstIndex(where: { abs($0.time - local) < 0.02 }) {
+                    kfs[idx].value = v
+                } else {
+                    kfs.append(JEKeyframe(time: local, value: v, easing: .easyEase))
+                    kfs.sort { $0.time < $1.time }
+                }
+                l.keyframes[p.rawValue] = kfs
+            } else {
+                l.transform.set(v, for: p)
+            }
+        }
+    }
+
+    func addKeyframe(_ p: TransformProperty) {
+        guard let layer = selectedLayer else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        let current = layer.value(p, atLocalTime: local)
+        updateSelected { l in
+            var kfs = l.keyframes[p.rawValue] ?? []
+            if let idx = kfs.firstIndex(where: { abs($0.time - local) < 0.02 }) {
+                kfs[idx].value = current
+            } else {
+                kfs.append(JEKeyframe(time: local, value: current, easing: .easyEase))
+                kfs.sort { $0.time < $1.time }
+            }
+            l.keyframes[p.rawValue] = kfs
+        }
+    }
+
+    func deleteKeyframe(_ p: TransformProperty, id: UUID) {
+        updateSelected { l in
+            l.keyframes[p.rawValue]?.removeAll { $0.id == id }
+            if l.keyframes[p.rawValue]?.isEmpty == true { l.keyframes[p.rawValue] = nil }
+        }
+    }
+
+    func setEasing(_ p: TransformProperty, keyframeID: UUID, easing: JEEasing) {
+        updateSelected { l in
+            guard var kfs = l.keyframes[p.rawValue],
+                  let idx = kfs.firstIndex(where: { $0.id == keyframeID }) else { return }
+            kfs[idx].easing = easing
+            l.keyframes[p.rawValue] = kfs
+        }
+    }
+
+    func jumpToKeyframe(_ p: TransformProperty, next: Bool) {
+        guard let layer = selectedLayer,
+              let kfs = layer.keyframes[p.rawValue], !kfs.isEmpty else { return }
+        let local = playhead - layer.start
+        let times = kfs.map { $0.time }.sorted()
+        let target = next ? times.first(where: { $0 > local + 0.01 })
+                          : times.last(where: { $0 < local - 0.01 })
+        if let target { playhead = layer.start + target }
+    }
+
+    // MARK: Effects
+    func addEffect(type: String) {
+        guard let spec = EffectCatalog.spec(type) else { return }
+        updateSelected { l in
+            l.effects.append(JEEffect(type: type,
+                                      intensity: spec.paramDefault,
+                                      secondary: spec.secondaryDefault))
+        }
+    }
+
+    // MARK: Beats
+    func addBeatAtPlayhead() {
+        if !project.beats.contains(where: { abs($0 - playhead) < 0.03 }) {
+            project.beats.append(playhead)
+            project.beats.sort()
+        }
+    }
+    func generateBeats(bpm: Double) {
+        guard bpm > 0 else { return }
+        let interval = 60.0 / bpm
+        let start = project.beats.first ?? 0
+        var beats: [Double] = []
+        var t = start
+        while t <= project.duration {
+            beats.append(t)
+            t += interval
+        }
+        project.beats = beats
+    }
+    func clearBeats() { project.beats = [] }
+
+    /// Snap a time to nearby beat / playhead / clip edge.
+    func snapped(_ t: Double, excluding layerID: UUID? = nil) -> Double {
+        var candidates = project.beats + [playhead, 0]
+        for l in project.layers where l.id != layerID {
+            candidates.append(l.start)
+            candidates.append(l.end)
+        }
+        if let best = candidates.min(by: { abs($0 - t) < abs($1 - t) }),
+           abs(best - t) < 0.09 {
+            return best
+        }
+        return t
+    }
+
+    func newProject() {
+        project = JEProject()
+        selectedLayerID = nil
+        playhead = 0
+        saveNow()
+    }
+}
