@@ -110,7 +110,7 @@ struct ContentView: View {
                           onImportVideo: { showPhotoPicker = true },
                           onImportFile: { showFileImporter = true },
                           seek: { seek(to: $0) })
-                .frame(height: 238)
+                .frame(maxHeight: .infinity)
             toolRow
         }
         .overlay(alignment: .bottom) {
@@ -281,7 +281,7 @@ struct ContentView: View {
                     .onEnded { _ in dragStart = nil }
             )
         }
-        .frame(minHeight: 280, maxHeight: .infinity)
+        .frame(height: 330)
     }
 
     // MARK: Transport (simple, CapCut-style)

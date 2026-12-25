@@ -212,14 +212,21 @@ final class ProjectStore: ObservableObject {
         let presetsSnap = savedPresetList
         DispatchQueue.global(qos: .utility).async {
         var referenced = Set<String>()
+        // Normalize aliases (sub/<UUID>.mp4, padded, upper-case ext):
+        // exact-match deleted media a recovery copy still needs.
+        func ref(_ name: String) {
+            if let safe = safeMediaFileName(name) {
+                referenced.insert(safe.lowercased())
+            }
+        }
         func collect(_ p: JEProject) {
             for layer in p.layers {
-                if let name = layer.mediaFileName { referenced.insert(name) }
+                if let name = layer.mediaFileName { ref(name) }
                 for effect in layer.effects {
-                    if let name = effect.fileName { referenced.insert(name) }
+                    if let name = effect.fileName { ref(name) }
                 }
             }
-            if let audio = p.audio { referenced.insert(audio.fileName) }
+            if let audio = p.audio { ref(audio.fileName) }
         }
         collect(projectSnap)
         undoSnap.forEach(collect)
@@ -227,7 +234,7 @@ final class ProjectStore: ObservableObject {
         if let pending = pendingSnap { collect(pending) }
         for preset in presetsSnap {
             for effect in preset.effects {
-                if let name = effect.fileName { referenced.insert(name) }
+                if let name = effect.fileName { ref(name) }
             }
         }
         // Quarantined projects still reference media the user may
@@ -242,6 +249,7 @@ final class ProjectStore: ObservableObject {
                    || $0.lastPathComponent.hasPrefix("project-oversize-")
                    || $0.lastPathComponent.hasPrefix("presets.json.corrupt")
                    || $0.lastPathComponent.hasPrefix("presets.json.oversize")
+                   || $0.lastPathComponent == "presets.json.partial"
            }) {
             return
         }
@@ -273,7 +281,7 @@ final class ProjectStore: ObservableObject {
             guard let files = try? fm.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: [.contentModificationDateKey])
             else { return }
-            for file in files where !referenced.contains(file.lastPathComponent)
+            for file in files where !referenced.contains(file.lastPathComponent.lowercased())
                 && UUID(uuidString: file.deletingPathExtension()
                     .lastPathComponent) != nil {
                 let modified = (try? file.resourceValues(
@@ -957,9 +965,11 @@ final class ProjectStore: ObservableObject {
         // Dimension/fps cap: 8K/240fps imports autosaved then
         // jetsammed preview on every launch before user could delete.
         var tooBigNote: String? = nil
+        var sourceFPS: Float = 0
         if let track = videoTracks.first {
             let size = (try? await track.load(.naturalSize)) ?? .zero
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
+            sourceFPS = fps
             let px = abs(size.width) * abs(size.height)
             if px > 3840 * 2160 * 1.1 || px * Double(fps) > 3840 * 2160 * 120 {
                 tooBigNote = "\(Int(abs(size.width)))x\(Int(abs(size.height))) at \(Int(fps))fps is too large for this phone — export it at 4K/60 or lower first"
@@ -1027,6 +1037,9 @@ final class ProjectStore: ObservableObject {
             statusMessage = (layer.start + dur > 3600 ? "Added \(displayName) at \(String(format: "%.1f", layer.start))s (first hour; trim to use more)" : "Added \(displayName) at \(String(format: "%.1f", layer.start))s")
                 + (layer.muted ? " — clip audio muted, song is playing" : "")
                 + (hasSubtitles ? " — embedded subtitles aren't carried into the edit" : "")
+                + (sourceFPS >= 50 && project.fps < 60
+                   ? " — \(Int(sourceFPS))fps clip in a \(project.fps)fps comp; Project → Frame rate → 60 keeps every frame"
+                   : "")
                 + matteNote
             return true
         }
@@ -1135,7 +1148,11 @@ final class ProjectStore: ObservableObject {
         var layer = JELayer(name: displayName, kind: .image)
         layer.mediaFileName = fileName
         layer.start = min(playhead, max(0, project.duration - 0.5))
-        layer.duration = min(3, max(0.5, 3600 - layer.start))
+        let hasClips = project.layers.contains {
+            $0.kind == .video || $0.kind == .image }
+        layer.duration = hasClips
+            ? min(3, max(0.5, project.duration - layer.start))
+            : min(3, max(0.5, 3600 - layer.start))
         layer.transform.positionX = Double(project.width) / 2
         layer.transform.positionY = Double(project.height) / 2
         guard project.layers.count < 500 else {
@@ -1198,7 +1215,12 @@ final class ProjectStore: ObservableObject {
         var layer = JELayer(name: "Adjustment Layer", kind: .adjustment)
         layer.transform.positionX = Double(project.width) / 2
         layer.transform.positionY = Double(project.height) / 2
-        layer.start = min(playhead, max(0, project.duration - 0.5))
+        // Grade-the-whole-edit intent: cover the full comp when
+        // clips exist, not just from the playhead.
+        let hasClips = project.layers.contains {
+            $0.kind == .video || $0.kind == .image }
+        layer.start = hasClips ? 0
+            : min(playhead, max(0, project.duration - 0.5))
         layer.duration = min(3600, max(0.5, project.duration - layer.start))
         guard project.layers.count < 500 else {
             statusMessage = "Layer limit reached (500) — layer not added"

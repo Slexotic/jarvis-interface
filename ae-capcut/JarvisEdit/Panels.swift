@@ -975,7 +975,9 @@ struct TransformPanel: View {
                     }
                 }
                 Button {
-                    if let rawText = UIPasteboard.general.string,
+                    if let rawText0 = UIPasteboard.general.string,
+                       let rawText = Optional(rawText0.hasPrefix("\u{FEFF}")
+                           ? String(rawText0.dropFirst()) : rawText0),
                        rawText.utf8.count <= 2_000_000,
                        rawText.filter({ $0 == "{" }).count <= 1100,
                        let text = Self.keyframeClipboard(rawText, for: p),
@@ -984,7 +986,7 @@ struct TransformPanel: View {
                        !pasted.isEmpty {
                         let r = p.range(compSize: store.project.compSize)
                         var seenTimes: [Double] = []
-                        let cleaned = pasted.prefix(500)
+                        let cleaned = Array(pasted
                                 .compactMap { kf -> JEKeyframe? in
                                     guard kf.time.isFinite,
                                           kf.value.isFinite else { return nil }
@@ -1002,7 +1004,7 @@ struct TransformPanel: View {
                                     }
                                     seenTimes.append(k.time)
                                     return k
-                                }.sorted { $0.time < $1.time }
+                                }.sorted { $0.time < $1.time }.prefix(500))
                         if cleaned.isEmpty {
                             store.statusMessage = "Clipboard keyframes were invalid — nothing pasted"
                         } else {

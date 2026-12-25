@@ -608,7 +608,8 @@ func safeMediaFileName(_ raw: String, cap: Int = 160) -> String? {
     // trapped prefix().
     let cleaned = base.trimmingCharacters(in: .whitespacesAndNewlines)
         .filter { !$0.unicodeScalars.contains {
-            CharacterSet.controlCharacters.contains($0) } }
+            CharacterSet.controlCharacters.contains($0)
+                || $0.properties.generalCategory == .format } }
     // Grapheme cap preserves extension like the byte cap below:
     // prefix() alone turned "clip.mp4" cap 5 into phantom "clip."
     // and stripped ".cube" at the 120-char effect-sanitize cap.
@@ -1326,7 +1327,10 @@ enum ExportNaming {
     static func safeFileName(_ name: String) -> String {
         var bad = CharacterSet(charactersIn: "/:\\?%*|\"<>")
         bad.formUnion(.controlCharacters)
-        let cleaned = name.components(separatedBy: bad).joined(separator: "-")
+        // Strip bidi/format controls: displayed extension spoofing.
+        let noFormat = String(String.UnicodeScalarView(
+            name.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        let cleaned = noFormat.components(separatedBy: bad).joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         // Re-trim after the cap (cut can land on a space) and drop
         // leading dots so "..." / ".hidden" never become the file name.
