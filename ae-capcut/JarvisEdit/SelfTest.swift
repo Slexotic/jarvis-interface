@@ -112,13 +112,13 @@ enum AESelfTest {
                         type: spec.type, intensity: intensity,
                         secondary: spec.secondaryDefault, local: t, duration: 2)
                     var tr = JETransform()
-                    tr.positionX = Double(compSize.width) / 2
-                    tr.positionY = Double(compSize.height) / 2
+                    tr.positionX = compSize.width / 2
+                    tr.positionY = compSize.height / 2
                     tr.rotation = c.rotation
                     let rendered = JECompositor.transformed(
                         base, transform: tr, compSize: compSize,
                         extraScale: c.extraScale,
-                        offset: CGPoint(x: CGFloat(c.offsetX), y: CGFloat(c.offsetY)),
+                        offset: CGPoint(x: c.offsetX, y: c.offsetY),
                         compSized: true)
                     let faded = EffectEngine.blend(
                         rendered, over: CIImage(color: .black).cropped(to: rect),
@@ -126,8 +126,8 @@ enum AESelfTest {
                     // Compare against identity-transformed base over
                     // black, so fade/offset/scale all register.
                     var itr = JETransform()
-                    itr.positionX = Double(compSize.width) / 2
-                    itr.positionY = Double(compSize.height) / 2
+                    itr.positionX = compSize.width / 2
+                    itr.positionY = compSize.height / 2
                     let identity = EffectEngine.blend(
                         JECompositor.transformed(
                             base, transform: itr,

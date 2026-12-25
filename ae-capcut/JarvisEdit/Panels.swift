@@ -1339,8 +1339,8 @@ struct GraphEditorSheet: View {
         // pasted extremes (-2...3) clamp to the edge for display.
         func point(_ x: Double, _ y: Double) -> CGPoint {
             let cy = min(max(y, -0.4), 1.4)
-            return CGPoint(x: 22 + CGFloat(x) * (size.width - 44),
-                    y: 22 + CGFloat((1.4 - cy) / 1.8) * (size.height - 44))
+            return CGPoint(x: 22 + x * (size.width - 44),
+                    y: 22 + (1.4 - cy) / 1.8 * (size.height - 44))
         }
         return ZStack {
             RoundedRectangle(cornerRadius: 12).fill(JETheme.panel)

@@ -522,8 +522,8 @@ enum CompositionBuilder {
         videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let scale = renderScale.isFinite ? min(max(renderScale, 0.1), 1) : 1
         videoComposition.renderSize = CGSize(
-            width: max(2, (project.compSize.width * CGFloat(scale) / 2).rounded() * 2),
-            height: max(2, (project.compSize.height * CGFloat(scale) / 2).rounded() * 2))
+            width: max(2, (project.compSize.width * scale / 2).rounded() * 2),
+            height: max(2, (project.compSize.height * scale / 2).rounded() * 2))
         videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, project.fps)))
         videoComposition.instructions = instructions
 
@@ -1069,13 +1069,13 @@ final class JECompositor: NSObject, AVVideoCompositing {
                 if geo.offsetX != 0 || geo.offsetY != 0 || geo.extraScale != 1
                     || geo.rotation != 0 {
                     var gt = JETransform()
-                    gt.positionX = Double(compSize.width) / 2
-                    gt.positionY = Double(compSize.height) / 2
+                    gt.positionX = compSize.width / 2
+                    gt.positionY = compSize.height / 2
                     gt.rotation = geo.rotation
                     adjusted = Self.transformed(
                         adjusted, transform: gt, compSize: compSize,
                         extraScale: geo.extraScale,
-                        offset: CGPoint(x: CGFloat(geo.offsetX), y: CGFloat(geo.offsetY)),
+                        offset: CGPoint(x: geo.offsetX, y: geo.offsetY),
                         compSized: true)
                         .cropped(to: compRect)
                 }
@@ -1089,8 +1089,8 @@ final class JECompositor: NSObject, AVVideoCompositing {
                 var tr = layer.evaluatedTransform(atLocalTime: local)
                 tr = Self.applyParent(tr, layer: layer, layers: instruction.allLayers,
                                       time: time, compSize: compSize)
-                let isIdentity = abs(tr.positionX - Double(compSize.width) / 2) < 0.5
-                    && abs(tr.positionY - Double(compSize.height) / 2) < 0.5
+                let isIdentity = abs(tr.positionX - compSize.width / 2) < 0.5
+                    && abs(tr.positionY - compSize.height / 2) < 0.5
                     && abs(tr.scaleX - 100) < 0.01 && abs(tr.scaleY - 100) < 0.01
                     && abs(tr.rotation) < 0.01
                     && abs(tr.anchorX - 0.5) < 0.001 && abs(tr.anchorY - 0.5) < 0.001
@@ -1275,16 +1275,16 @@ final class JECompositor: NSObject, AVVideoCompositing {
             : aspectFit
             ? min(compSize.width / src.width, compSize.height / src.height)
             : max(compSize.width / src.width, compSize.height / src.height)
-        let sx = baseScale * CGFloat(tr.scaleX / 100 * extraScale)
-        let sy = baseScale * CGFloat(tr.scaleY / 100 * extraScale)
+        let sx = baseScale * (tr.scaleX / 100) * extraScale
+        let sy = baseScale * (tr.scaleY / 100) * extraScale
         // Non-compSized sources can carry a non-zero extent origin
         // (oriented stills); anchor math must include it or the
         // layer is misplaced by origin x scale.
         let origin = compSized ? CGPoint.zero : image.extent.origin
-        let anchorPx = CGPoint(x: origin.x + CGFloat(tr.anchorX) * src.width,
-                               y: origin.y + CGFloat(1 - tr.anchorY) * src.height)
-        let pos = CGPoint(x: CGFloat(tr.positionX) + offset.x,
-                          y: compSize.height - CGFloat(tr.positionY) - offset.y)
+        let anchorPx = CGPoint(x: origin.x + tr.anchorX * src.width,
+                               y: origin.y + (1 - tr.anchorY) * src.height)
+        let pos = CGPoint(x: tr.positionX + offset.x,
+                          y: compSize.height - tr.positionY - offset.y)
         let radians = CGFloat(-tr.rotation * Double.pi / 180)
         let t = CGAffineTransform(translationX: -anchorPx.x, y: -anchorPx.y)
             .concatenating(CGAffineTransform(scaleX: sx, y: sy))
@@ -1314,8 +1314,8 @@ final class JECompositor: NSObject, AVVideoCompositing {
         var p = parent.evaluatedTransform(atLocalTime: parentLocal)
         p = applyParent(p, layer: parent, layers: layers, time: time,
                         compSize: compSize, depth: depth + 1, byID: lookup)
-        return tr.parented(by: p, compWidth: Double(compSize.width),
-                           compHeight: Double(compSize.height))
+        return tr.parented(by: p, compWidth: compSize.width,
+                           compHeight: compSize.height)
     }
 
     /// Motion-blur approximation: directional blur along the layer's
@@ -1462,10 +1462,10 @@ final class JECompositor: NSObject, AVVideoCompositing {
             // source opacity/fade like AE.
             if let f = CIFilter(name: "CIColorMatrix", parameters: [
                 kCIInputImageKey: img,
-                "inputRVector": CIVector(x: CGFloat(opacity), y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: CGFloat(opacity), z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(opacity), w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(opacity)),
+                "inputRVector": CIVector(x: opacity, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: opacity, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: opacity, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
             ]), let out = f.outputImage {
                 img = out
