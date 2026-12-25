@@ -2585,7 +2585,7 @@ final class ProjectStore: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
             let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
-            let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
+            let peaks: [Float] = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             let found = BeatDetection.beats(fromPeaks: peaks, duration: duration)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -2665,7 +2665,7 @@ final class ProjectStore: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
             let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
-            let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
+            let peaks: [Float] = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             DispatchQueue.main.async {
                 if self?.convertScanFlag === scanFlag {
                     self?.convertingAudio = false
@@ -2682,18 +2682,18 @@ final class ProjectStore: ObservableObject {
                     self.statusMessage = "Audio keyframes discarded — layer/song changed"
                     return
                 }
-                let lay = self.project.layers[idx]
+                let lay: JELayer = self.project.layers[idx]
                 // Base from unkeyframed transform: playhead parked
                 // on a scale peak inflated the whole conversion.
                 let baseTr = lay.transform
-                let baseX = baseTr.scaleX.isFinite ? baseTr.scaleX : 100
-                let baseY = baseTr.scaleY.isFinite ? baseTr.scaleY : 100
-                let steps = min(499, max(1, Int((lay.duration * 12).rounded(.up))))
-                let step = lay.duration / Double(steps)
+                let baseX: Double = baseTr.scaleX.isFinite ? baseTr.scaleX : 100
+                let baseY: Double = baseTr.scaleY.isFinite ? baseTr.scaleY : 100
+                let steps: Int = min(499, max(1, Int((lay.duration * 12).rounded(.up))))
+                let step: Double = lay.duration / Double(steps)
                 var kfs: [JEKeyframe] = []
                 var kfPeaks: [Double] = []
                 var kfEnvs: [Double] = []
-                var maxPeak = 0.0
+                var maxPeak: Double = 0.0
                 for stepIndex in 0...steps {
                     let t = Double(stepIndex) * step
                     let songTime = lay.start + t - audio.start
@@ -2759,10 +2759,10 @@ final class ProjectStore: ObservableObject {
                 // Normalize raw peaks by p95 (one click must not
                 // suppress the pulse), THEN apply volume/fade
                 // envelope (normalizing after cancelled it).
-                let sortedPeaks = kfPeaks.sorted()
-                let p95 = sortedPeaks[min(sortedPeaks.count - 1,
+                let sortedPeaks: [Double] = kfPeaks.sorted()
+                let p95: Double = sortedPeaks[min(sortedPeaks.count - 1,
                     Int(Double(sortedPeaks.count) * 0.95))]
-                let normBase = p95 > 0 ? p95 : maxPeak
+                let normBase: Double = p95 > 0 ? p95 : maxPeak
                 for i in kfs.indices {
                     let n = min(1, kfPeaks[i] / normBase)
                         * (kfEnvs.indices.contains(i) ? kfEnvs[i] : 1)
