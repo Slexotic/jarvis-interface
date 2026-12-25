@@ -13,6 +13,7 @@ targets:
       path: JarvisEdit/Info.plist
       properties:
         CFBundleDisplayName: AE
+        UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:

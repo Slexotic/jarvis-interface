@@ -285,12 +285,14 @@ enum EffectEngine {
     static func blend(_ image: CIImage, over background: CIImage,
                       mode: String, opacity: Double) -> CIImage {
         var img = image
-        if opacity < 0.999 {
+        let o = CGFloat(min(max(opacity, 0), 1))
+        if o < 0.999 {
+            // CoreImage is premultiplied: scale RGB with alpha or fades brighten.
             img = filtered("CIColorMatrix", img, [
-                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, opacity))),
+                "inputRVector": CIVector(x: o, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: o, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: o, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: o),
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
             ])
         }

@@ -334,7 +334,8 @@ struct TimelinePanel: View {
                         store.updateLayer(layer.id) { l in
                             if left {
                                 // Trim head: start and source in-point move together.
-                                var d = delta
+                                var d = store.snapped(o.start + delta,
+                                                      excluding: layer.id) - o.start
                                 d = max(d, -o.start)
                                 d = max(d, -o.trim / max(l.speed, 0.01))
                                 d = min(d, o.duration - 0.1)
@@ -354,7 +355,9 @@ struct TimelinePanel: View {
                                     l.keyframes = shifted
                                 }
                             } else {
-                                var newDuration = max(0.1, o.duration + delta)
+                                let snappedEnd = store.snapped(o.start + o.duration + delta,
+                                                               excluding: layer.id)
+                                var newDuration = max(0.1, snappedEnd - o.start)
                                 if l.kind == .video, l.sourceDuration > 0 {
                                     let maxDur = (l.sourceDuration - l.trimStart) / max(l.speed, 0.01)
                                     newDuration = min(newDuration, max(0.1, maxDur))

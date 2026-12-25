@@ -16,15 +16,22 @@ final class Exporter: ObservableObject {
     func export(project: JEProject, preset: String = AVAssetExportPresetHighestQuality,
                 mediaURL: @escaping (String) -> URL) {
         guard !isExporting else { return }
+        guard project.layers.contains(where: { $0.enabled && $0.kind != .null }) else {
+            message = "Add a clip or layer before rendering"
+            return
+        }
         let built = CompositionBuilder.build(project: project, mediaURL: mediaURL)
         guard let session = AVAssetExportSession(asset: built.composition,
                                                  presetName: preset) else {
             message = "Export not available for this project"
             return
         }
-        let safeName = project.name.replacingOccurrences(of: "/", with: "-")
+        let safeName = String(project.name
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-").prefix(60))
         let out = ProjectStore.exportsDir
             .appendingPathComponent("\(safeName)-\(Int(Date().timeIntervalSince1970)).mp4")
+        try? FileManager.default.removeItem(at: out)
         session.outputURL = out
         session.outputFileType = .mp4
         session.videoComposition = built.videoComposition

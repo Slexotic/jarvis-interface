@@ -1,8 +1,15 @@
 import SwiftUI
+import AVFoundation
 
 @main
 struct JarvisEditApp: App {
     @StateObject private var store = ProjectStore()
+
+    init() {
+        // Preview audio must play even with the silent switch on.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
 
     var body: some Scene {
         WindowGroup {

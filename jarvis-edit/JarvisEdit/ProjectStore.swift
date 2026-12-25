@@ -55,8 +55,14 @@ final class ProjectStore: ObservableObject {
     private static var projectFile: URL { documents.appendingPathComponent("project.json") }
 
     private static func loadProject() -> JEProject? {
-        guard let data = try? Data(contentsOf: projectFile) else { return nil }
-        return try? JSONDecoder().decode(JEProject.self, from: data)
+        for file in [projectFile,
+                     documents.appendingPathComponent("project.json.bak")] {
+            if let data = try? Data(contentsOf: file),
+               let project = try? JSONDecoder().decode(JEProject.self, from: data) {
+                return project
+            }
+        }
+        return nil
     }
 
     private func scheduleSave() {
@@ -64,6 +70,10 @@ final class ProjectStore: ObservableObject {
         let snapshot = project
         let work = DispatchWorkItem {
             if let data = try? JSONEncoder().encode(snapshot) {
+                let bak = Self.documents.appendingPathComponent("project.json.bak")
+                if let old = try? Data(contentsOf: Self.projectFile) {
+                    try? old.write(to: bak, options: .atomic)
+                }
                 try? data.write(to: Self.projectFile, options: .atomic)
             }
         }
@@ -351,6 +361,8 @@ final class ProjectStore: ObservableObject {
         let local = min(max(playhead - layer.start, 0), layer.duration)
         updateSelected { l in
             if l.keyframes[p.rawValue]?.isEmpty == false {
+                // Bake current animated value so the layer doesn't jump.
+                l.transform.set(l.value(p, atLocalTime: local), for: p)
                 l.keyframes[p.rawValue] = nil
             } else {
                 l.keyframes[p.rawValue] = [JEKeyframe(time: local,
@@ -504,12 +516,12 @@ final class ProjectStore: ObservableObject {
         }
     }
     func generateBeats(bpm: Double) {
-        guard bpm > 0 else { return }
+        let bpm = min(max(bpm, 20), 400)
         let interval = 60.0 / bpm
         let start = project.beats.first ?? 0
         var beats: [Double] = []
         var t = start
-        while t <= project.duration {
+        while t <= project.duration, beats.count < 2000 {
             beats.append(t)
             t += interval
         }
