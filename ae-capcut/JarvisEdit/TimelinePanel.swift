@@ -447,28 +447,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         return parts.joined(separator: ", ")
     }
 
-    private func layerRow(_ layer: JELayer,
-                          matteSourceIDs: Set<UUID>) -> some View {
-        let selected = store.selectedLayerID == layer.id
-        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Switches need >=280pt (3x44 + padding + name); below that
-        // they overflowed under trim handles (cycle 1227). Badges
-        // yield in the >=280 band where switches squeeze the name.
-        let showBadges = width >= 240 || (selected && width < 240)
-        // SOLO/MATTE/GUIDE explain the picture; never hide them on
-        // selection (150-239pt band drops only SHY/FX OFF/speed).
-        let showCriticalBadges = showBadges || selected || width >= 90
-        let eyeLabel: String = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
-        let soloLabel: String = "Solo \(layer.name)"
-        let lockLabel: String = layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)"
-        return AnyView(ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: 40)
-            HStack(spacing: 4) {
-                Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
-                Text(layer.name)
-                    .font(.caption.bold())
-                    .lineLimit(1)
-                    .layoutPriority(1)
+
+    @ViewBuilder
+    private func layerBadges(_ layer: JELayer, matteSourceIDs: Set<UUID>,
+                             showBadges: Bool,
+                             showCriticalBadges: Bool) -> some View {
                 Group {
                 if layer.locked {
                     Image(systemName: "lock.fill").font(.caption2).foregroundColor(.orange)
@@ -498,10 +481,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .foregroundColor(.yellow)
                 }
                 }
-                Spacer(minLength: 0)
-                // Selected clips get switches at narrower widths too:
-                // selection is when they're needed.
-                if width >= 280 {
+    }
+
+
+    @ViewBuilder
+    private func layerSwitches(_ layer: JELayer) -> some View {
                 Button { audioSelected = false; store.toggleEnabled(layer.id) } label: {
                     Image(systemName: layer.enabled ? "eye.fill" : "eye.slash")
                         .font(.caption2)
@@ -525,7 +509,37 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .foregroundColor(layer.locked ? Color.orange : Color.white.opacity(0.92))
                 }
                 .accessibilityLabel(lockLabel)
-                }
+    }
+
+    private func layerRow(_ layer: JELayer,
+                          matteSourceIDs: Set<UUID>) -> some View {
+        let selected = store.selectedLayerID == layer.id
+        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
+        // Switches need >=280pt (3x44 + padding + name); below that
+        // they overflowed under trim handles (cycle 1227). Badges
+        // yield in the >=280 band where switches squeeze the name.
+        let showBadges = width >= 240 || (selected && width < 240)
+        // SOLO/MATTE/GUIDE explain the picture; never hide them on
+        // selection (150-239pt band drops only SHY/FX OFF/speed).
+        let showCriticalBadges = showBadges || selected || width >= 90
+        let eyeLabel: String = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
+        let soloLabel: String = "Solo \(layer.name)"
+        let lockLabel: String = layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)"
+        return AnyView(ZStack(alignment: .topLeading) {
+            Color.clear.frame(height: 40)
+            HStack(spacing: 4) {
+                Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
+                Text(layer.name)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                layerBadges(layer, matteSourceIDs: matteSourceIDs,
+                            showBadges: showBadges,
+                            showCriticalBadges: showCriticalBadges)
+                Spacer(minLength: 0)
+                // Selected clips get switches at narrower widths too:
+                // selection is when they're needed.
+                if width >= 280 { layerSwitches(layer) }
             }
             // Narrow clips: 20pt handle padding would leave ~4pt for
             // the name/icon at minimum width.
