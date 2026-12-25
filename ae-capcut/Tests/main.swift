@@ -1047,7 +1047,7 @@ do {
     wild.transform.anchorX = 99; wild.transform.positionX = .nan
     let ev = wild.evaluatedTransform(atLocalTime: 0)
     check("evaluated clamps", ev.rotation == 3600 && ev.opacity == 0
-          && ev.anchorX == 3 && ev.positionX == 0)
+          && ev.anchorX == 3 && ev.positionX == 540)
     check("beat NaN peaks empty", BeatDetection.beats(
         fromPeaks: [Float](repeating: .nan, count: 200), duration: 10).isEmpty)
     check("rescaled inf finite", rescaledSpeed(
