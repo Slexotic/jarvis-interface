@@ -75,3 +75,5 @@ GitHub Actions runner: XcodeGen generates the project from `project.yml`,
 
 Status: code complete, syntax sanity-checked on Linux (no Swift compiler here);
 expect a fix-up round after the first CI build, same as Jarvis Pop.
+
+<!-- build 0.1 -->
