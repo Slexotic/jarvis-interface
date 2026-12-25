@@ -431,6 +431,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         // SOLO/MATTE/GUIDE explain the picture; never hide them on
         // selection (150-239pt band drops only SHY/FX OFF/speed).
         let showCriticalBadges = showBadges || selected || width >= 90
+        let eyeLabel: String = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
+        let soloLabel: String = "Solo \(layer.name)"
+        let lockLabel: String = layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)"
         return AnyView(ZStack(alignment: .topLeading) {
             Color.clear.frame(height: 40)
             HStack(spacing: 4) {
@@ -478,14 +481,14 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel(layer.enabled ? "Hide \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Show \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
+                .accessibilityLabel(eyeLabel)
                 Button { audioSelected = false; store.toggleSolo(layer.id) } label: {
                     Text("S").font(.caption2.bold())
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.solo ? .yellow : .white.opacity(0.92))
                 }
-                .accessibilityLabel("Solo \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
+                .accessibilityLabel(soloLabel)
                 .accessibilityValue(layer.solo ? "Soloed" : "Not soloed")
                 Button { audioSelected = false; store.toggleLocked(layer.id) } label: {
                     Image(systemName: layer.locked ? "lock.fill" : "lock.open")
@@ -494,7 +497,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.locked ? .orange : .white.opacity(0.92))
                 }
-                .accessibilityLabel(layer.locked ? "Unlock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Lock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
+                .accessibilityLabel(lockLabel)
                 }
             }
             // Narrow clips: 20pt handle padding would leave ~4pt for
