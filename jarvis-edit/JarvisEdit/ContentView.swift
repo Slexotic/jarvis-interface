@@ -479,8 +479,8 @@ struct ContentView: View {
             // Adaptive: fixed 232 left the panel ~164pt (Timeline
             // viewport ~27pt) on iPhone 12; scale with screen height.
             .frame(height: store.project.height > store.project.width
-                   ? min(185, max(128, UIScreen.main.bounds.height * 0.19))
-                   : min(150, max(110, UIScreen.main.bounds.height * 0.16)))
+                   ? min(160, max(112, UIScreen.main.bounds.height * 0.165))
+                   : min(130, max(96, UIScreen.main.bounds.height * 0.14)))
             // .ignore would swallow the empty-state Import button
             // for VoiceOver; contain while it is on screen.
             .accessibilityElement(children: store.project.layers.isEmpty
