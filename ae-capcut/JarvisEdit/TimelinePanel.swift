@@ -587,8 +587,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             }
             .accessibilityHint("Swipe up or down to move in time")
             .accessibilityAdjustableAction { direction in
-                // Move in time without changing duration (drag is the
-                // only other path; trim handles change duration).
+                // Select moved layer: toolbar Delete must hit it,
+                // not a previously selected song (cycle 1254).
+                store.selectedLayerID = layer.id; audioSelected = false
                 let step = direction == .increment ? 0.1 : -0.1
                 store.updateLayer(layer.id) {
                     $0.start = min(max(0, 3600 - $0.duration), max(0, $0.start + step))
@@ -714,6 +715,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         .accessibilityValue("Starts \(String(format: "%.1f", audio.start)) seconds")
         .accessibilityAddTraits(audioSelected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAdjustableAction { direction in
+            audioSelected = true
             let step = direction == .increment ? 0.1 : -0.1
             if let start = store.project.audio?.start {
                 let cap = store.project.layers.isEmpty

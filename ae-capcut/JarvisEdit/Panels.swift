@@ -791,7 +791,7 @@ struct TransformPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Time Remapping — velocity keyframes (bake)")
                     .font(.caption).foregroundColor(JETheme.textDim)
-                Text("Add keyframes mapping clip time to source time, shape them, then bake. Speed between keyframes is your velocity ramp. Preview updates after Bake; Bake needs at least 2 keyframes. Outside the first/last keyframe the frame freezes. Baking flattens transparency.")
+                Text("Add keyframes mapping clip time to source time, shape them, then bake. Speed between keyframes is your velocity ramp. Preview updates after Bake; Bake needs at least 2 keyframes. Outside the first/last keyframe the frame freezes. Baking flattens transparency and drops clip audio.")
                     .font(.caption2).foregroundColor(JETheme.textDim)
                 HStack(spacing: 8) {
                     Button("Add Keyframe at Playhead") {
@@ -2722,7 +2722,7 @@ struct ProjectPanel: View {
                     set: { on in
                         store.flushUndoStep()
                         store.project.fixedDuration = on
-                            ? min(max((store.project.duration * 2).rounded() / 2, 0.5), 3600) : nil
+                            ? min(max((store.project.duration * 2).rounded(.up) / 2, 0.5), 3600) : nil  // ceil: never cut tail
                     }))
                 if store.project.fixedDuration != nil {
                     Stepper(value: Binding(

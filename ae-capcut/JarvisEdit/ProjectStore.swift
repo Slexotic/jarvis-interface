@@ -2046,7 +2046,7 @@ final class ProjectStore: ObservableObject {
         // duration: if the layer runs past the clip end, baking would
         // silently stretch timing vs the preview. Refuse instead.
         if mode != .custom, !layer.timeRemapKeyframes.isEmpty {
-            statusMessage = "Bake or clear the time remap first — Reverse/Ramp would discard it"
+            statusMessage = "Bake or clear the time remap first — \(label) would discard it"
             return
         }
         if mode == .reverse || mode == .rampIn || mode == .rampOut,
@@ -2056,6 +2056,7 @@ final class ProjectStore: ObservableObject {
             statusMessage = "Clip runs past its source end — trim it shorter before baking"
             return
         }
+        requestPause()  // two compositors = thermal/jetsam
         isBaking = true
         bakeProgress = 0
         let cancelFlag = CancelFlag()
@@ -2875,7 +2876,10 @@ final class ProjectStore: ObservableObject {
                 importGeneration += 1
                 audioImportToken += 1
                 requestPause()
-                project = JEProject()
+                var freshFail = JEProject()
+                freshFail.width = project.width; freshFail.height = project.height
+                freshFail.fps = project.fps; freshFail.fixedDuration = project.fixedDuration
+                project = freshFail
                 selectedLayerID = nil
                 playhead = 0
                 saveNow()
@@ -2917,7 +2921,8 @@ final class ProjectStore: ObservableObject {
         audioImportToken += 1
         var fresh = JEProject()
         fresh.width = project.width; fresh.height = project.height
-        fresh.fps = project.fps  // keep comp settings across New
+        fresh.fps = project.fps; fresh.fixedDuration = project.fixedDuration
+        // keep comp settings across New
         requestPause()
         project = fresh
         selectedLayerID = nil
