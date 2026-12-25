@@ -433,9 +433,8 @@ struct TransformPanel: View {
             }
             // Name counts once per render, not a full filter per
             // candidate (O(n^2) on the playhead-tick path).
-            let nameCounts = Dictionary(
-                grouping: store.project.layers, by: { $0.name })
-                .mapValues { $0.count }
+            var nameCounts: [String: Int] = [:]
+            for l in store.project.layers { nameCounts[l.name, default: 0] += 1 }
             HStack {
                 Text("Parent").foregroundColor(JETheme.textDim)
                 Spacer()

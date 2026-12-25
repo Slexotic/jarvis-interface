@@ -507,7 +507,12 @@ struct JEProject: Codable, Equatable {
         if let fixedDuration, fixedDuration.isFinite, fixedDuration > 0 {
             return min(fixedDuration, 3600)
         }
-        let layerEnd = layers.map { $0.end }.filter { $0.isFinite }.max() ?? 0
+        // Single-pass max, no array allocations: duration is read
+        // ~500x/tick via timeline geometry (cycle 1217).
+        var layerEnd = 0.0
+        for l in layers where l.end.isFinite && l.end > layerEnd {
+            layerEnd = l.end
+        }
         let audioEnd = audio.map { $0.start + max(0, $0.sourceDuration - $0.trimStart - $0.trimEnd) } ?? 0
         let safeAudioEnd = audioEnd.isFinite ? audioEnd : 0
         // Song is trimmed to the comp; it must not extend it with black tail.
@@ -882,55 +887,85 @@ enum EffectCatalog {
     /// (Keylight, S_Shake, Apply Color LUT…) finds our equivalent.
     static func aliases(for type: String) -> String {
         switch type {
-        case "chromaKey": return "keylight green screen keying spill suppressor color key remove background"
+        case "chromaKey": return "keylight green screen blue screen keying spill suppressor color key remove background remove bg auto cutout custom cutout background remover removing advanced spill suppressor key cleaner primatte ultra key linear color key"
         case "fisheye", "ccLens": return "optics compensation lens distortion"
-        case "temperature": return "lumetri color temperature filter adjust white balance warm cool"
+        case "temperature": return "lumetri color temperature filter adjust white balance warm cool photo filter"
         case "vibrance": return "lumetri color filter adjust"
-        case "gaussianBlur": return "fast box blur gaussian blur"
-        case "shake": return "s_shake sapphire camera shake animation combo"
-        case "lutFile", "lutPreset": return "apply color lut color lookup magic bullet filmconvert dehancer filter"
-        case "rgbSplit": return "chromatic aberration fringing"
-        case "zoomBlur": return "radial zoom cc radial blur motion blur rsmb reelsmart cc force motion blur pixel motion blur"
+        case "gaussianBlur": return "fast box blur gaussian blur blur face background blur"
+        case "shake": return "s_shake sapphire camera shake animation combo glitch twitch impact beat"
+        case "lutFile": return "apply color lut color lookup magic bullet filmconvert dehancer filter utility 3d lut"
+        case "lutPreset": return "apply color lut color lookup magic bullet filmconvert dehancer filter utility 3d lut teal orange faded film vivid cold"
+        case "rgbSplit": return "chromatic aberration fringing glitch twitch shift channels"
+        case "zoomBlur": return "radial zoom cc radial blur radial fast blur motion blur rsmb reelsmart cc force motion blur pixel motion blur"
         case "directionalBlur": return "motion blur rsmb reelsmart cc force motion blur pixel motion blur"
-        case "deepGlow", "glow": return "s_glow glow sapphire saber neon"
+        case "deepGlow", "glow": return "s_glow glow sapphire saber neon halation bloom soft glow dreamy glow diffusion deepglow"
         case "lightLeak": return "lens flare optical flares flare"
-        case "turbulentDisplace": return "turbulent displace warp s_distort"
-        case "mirrorTile": return "motion tile mirror"
+        case "turbulentDisplace": return "turbulent displace warp s_distort turbulentdisplace"
+        case "mirrorTile": return "motion tile mirror motiontile"
         case "wiggle": return "expression wiggle"
-        case "kaleidoscope": return "kaleida mirror"
+        case "kaleidoscope": return "kaleida kaleidoscope mirror"
         case "grain": return "noise film grain add grain adjust filter"
-        case "mosaic": return "pixelate mosaic"
-        case "bokehBlur": return "camera lens blur bokeh"
-        case "choker": return "simple choker matte choke refine hard matte set matte"
-        case "bounce", "slideIn", "spinIn": return "animation combo"
-        case "fadeInOut": return "animation combo dissolve cross dissolve opacity"
+        case "mosaic": return "pixelate mosaic censor pixelate face"
+        case "bokehBlur": return "camera lens blur bokeh background blur portrait blur depth of field rack focus blur face"
+        case "choker": return "simple choker matte choke refine hard matte refine soft matte set matte"
+        case "bounce": return "animation combo bounce in elastic pop"
+        case "slideIn": return "animation combo"
+        case "spinIn": return "animation combo rotate rotation"
+        case "fadeInOut": return "animation combo dissolve cross dissolve crossfade opacity"
         case "hueSaturation": return "hsl colorize adjust filter hue shift"
-        case "curves": return "rgb curves adjust filter"
+        case "curves": return "rgb curves adjust filter lumetri color balance color wheels selective color"
         case "brightnessContrast": return "adjust filter brilliance"
-        case "levels": return "adjust filter highlights shadows whites blacks fade"
+        case "levels": return "adjust filter highlights shadows whites blacks fade lumetri color balance color wheels selective color"
         case "exposure": return "adjust filter"
         case "sharpen", "unsharp": return "adjust filter clarity texture"
         case "vignette": return "adjust filter"
         case "tilt3d": return "3d layer x rotation y rotation orientation"
-        case "flash", "whipPan", "strobe": return "animation combo"
-        case "zoomPunch": return "animation zoom in"
+        case "flash", "whipPan": return "animation combo"
+        case "strobe": return "animation combo glitch twitch strobe light"
+        case "zoomPunch": return "animation zoom in zoom out punch out"
+        case "dip": return "fade"
+        case "blackWhite": return "grayscale greyscale monochrome desaturate blackwhite"
+        case "invert": return "negative invert color"
+        case "sepia": return "photo filter vintage retro"
+        case "lumaKey": return "extract"
+        case "waveWarp": return "wavewarp"
+        case "findEdges": return "findedges"
+        case "oldFilm": return "vhs film damage dust scratches"
+        case "letterbox": return "cinematic bars black bars crop bars"
         default: return ""
         }
     }
     /// Tokenized search: every word must match name/category/
     /// aliases/parameter names, so tutorial phrases ("sapphire
     /// shake", "glow radius", "choke matte") find their effect.
+    /// Normalized search haystacks, built once (cycle 1219):
+    /// matches() runs 56x per tick while searching during playback.
+    private static let haystacks: [String: String] = {
+        var out: [String: String] = [:]
+        for spec in all {
+            out[spec.type] = (spec.name + " " + spec.category + " "
+                + aliases(for: spec.type) + " " + spec.paramName
+                + " " + (spec.secondaryName ?? ""))
+                .lowercased()
+                .replacingOccurrences(of: "&", with: " and ")
+                .replacingOccurrences(of: "/", with: " ")
+        }
+        return out
+    }()
     static func matches(_ spec: EffectSpec, query: String) -> Bool {
         func norm(_ s: String) -> String {
             s.lowercased()
                 .replacingOccurrences(of: "&", with: " and ")
                 .replacingOccurrences(of: "/", with: " ")
         }
-        let hay = norm(spec.name + " " + spec.category + " "
+        let hay = haystacks[spec.type] ?? norm(spec.name + " " + spec.category + " "
                    + aliases(for: spec.type) + " " + spec.paramName
                    + " " + (spec.secondaryName ?? ""))
-        return norm(query)
+        // Cap pasted mega-queries: tokenizing 1MB x 56 specs per
+        // body pass hangs search (cycle 1221).
+        return norm(String(query.prefix(200)))
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .prefix(8)
             .map { tok -> String in
                 var t = String(tok)
                 if t.count > 3, t.hasSuffix("s") { t = String(t.dropLast()) }
@@ -942,9 +977,8 @@ enum EffectCatalog {
             .allSatisfy { hay.contains($0) }
     }
     static var categories: [String] {
-        var seen: [String] = []
-        for s in all where !seen.contains(s.category) { seen.append(s.category) }
-        return seen
+        // Alphabetical, like AE's Effect menu (cycle 1216).
+        Array(Set(all.map { $0.category })).sorted()
     }
     static let blendModes = ["normal", "multiply", "screen", "overlay", "softLight",
                              "hardLight", "lighten", "darken", "difference", "add", "subtract",

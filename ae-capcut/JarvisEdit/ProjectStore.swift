@@ -1113,7 +1113,13 @@ final class ProjectStore: ObservableObject {
         let oldDuration = project.duration
         var layer = JELayer(name: "Text", kind: .text)
         layer.start = min(playhead, max(0, project.duration - 0.5))
-        layer.duration = min(2, max(0.5, 3600 - layer.start))
+        // Clamp to comp end when clips exist: fixed 2s at the final
+        // beat extended export with black/song tail (cycle 1220).
+        let hasClips = project.layers.contains {
+            $0.kind == .video || $0.kind == .image }
+        layer.duration = hasClips
+            ? min(2, max(0.5, project.duration - layer.start))
+            : min(2, max(0.5, 3600 - layer.start))
         layer.transform.positionX = Double(project.width) / 2
         layer.transform.positionY = Double(project.height) / 2
         guard project.layers.count < 500 else {

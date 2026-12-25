@@ -630,8 +630,8 @@ do {
     check("loopOut cycle repeats",
           abs(loop.keyframedValue(key: "opacity", fallback: 0,
                                   atLocalTime: 2.5) - 5) < 0.001)
-    let remap = [JEKeyframe(time: 0, value: 0),
-                 JEKeyframe(time: 2, value: 1)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
+                 JEKeyframe(time: 2, value: 1, easing: .linear)]
     check("time-remap speed is slope",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 1)
               - 0.5) < 0.01)
@@ -644,7 +644,7 @@ do {
 // Cycle 109: non-finite pure-logic guards + speed at t=0
 do {
     check("remap NaN progress safe", TimeRemapCurve.mapped(mode: "reverse", p: .nan) == 1)
-    let remap = [JEKeyframe(time: 0, value: 0), JEKeyframe(time: 2, value: 1)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear), JEKeyframe(time: 2, value: 1, easing: .linear)]
     check("remap speed at zero not halved",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 0) - 0.5) < 0.01)
     check("remap speed NaN safe", TimeRemapMapping.speed(keyframes: remap, local: .nan) == 0)
@@ -1253,10 +1253,10 @@ check("cube rejects 4-component lines",
 check("export name dot-space-dot",
       ExportNaming.safeFileName("x. .") == "x")
 do {
-    let remap = [JEKeyframe(time: 0, value: 0),
-                 JEKeyframe(time: 1, value: 3),
-                 JEKeyframe(time: 2, value: 3.4),
-                 JEKeyframe(time: 3, value: 5.4)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
+                 JEKeyframe(time: 1, value: 3, easing: .linear),
+                 JEKeyframe(time: 2, value: 3.4, easing: .linear),
+                 JEKeyframe(time: 3, value: 5.4, easing: .linear)]
     check("remap speed at last kf",
           approx(TimeRemapMapping.speed(keyframes: remap, local: 3), 2, 0.05))
 }
@@ -1458,11 +1458,22 @@ check("reversed long track evaluates sorted", {
                    easing: .linear) }
     return approx(lay.value(.opacity, atLocalTime: 50.5), 50.5, 0.01)
 }())
-check("catalog categories exact",
-      EffectCatalog.categories == ["Blur & Sharpen", "Stylize",
-          "Color Correction", "Distort", "Noise & Grain",
-          "Transition", "Perspective", "Channel", "Keying",
-          "Matte", "Generate"])
+check("catalog categories exact alphabetical",
+      EffectCatalog.categories == ["Blur & Sharpen", "Channel",
+          "Color Correction", "Distort", "Generate", "Keying",
+          "Matte", "Noise & Grain", "Perspective", "Stylize",
+          "Transition"])
+check("search glitch and cutout terms", {
+    guard let rgb = EffectCatalog.spec("rgbSplit"),
+          let chroma = EffectCatalog.spec("chromaKey"),
+          let bw = EffectCatalog.spec("blackWhite"),
+          let dip = EffectCatalog.spec("dip") else { return false }
+    return EffectCatalog.matches(rgb, query: "glitch")
+        && EffectCatalog.matches(chroma, query: "remove bg")
+        && EffectCatalog.matches(chroma, query: "blue screen")
+        && EffectCatalog.matches(bw, query: "grayscale")
+        && EffectCatalog.matches(dip, query: "fade to black")
+}())
 check("search plurals and grading phrases", {
     guard let lut = EffectCatalog.spec("lutPreset"),
           let blur = EffectCatalog.spec("directionalBlur"),

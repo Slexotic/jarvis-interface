@@ -114,6 +114,13 @@ enum CompositionBuilder {
         }()
         var snapshots: [LayerSnapshot] = []
         var warnings: [String] = []
+        var warningOverflow = 0
+        func warn(_ message: String) {
+            // Count-only past 19: 500 layers x 50 unknown effects
+            // built 25k strings per rebuild (cycle 1222).
+            if warnings.count < 19 { warnings.append(message) }
+            else { warningOverflow += 1 }
+        }
         var canvasTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
         var audioParams: [AVMutableAudioMixInputParameters] = []
 
@@ -124,7 +131,7 @@ enum CompositionBuilder {
                                                     duration: CMTime(seconds: totalDuration, preferredTimescale: 600)))
             canvasTrackID = canvas.trackID
         } else {
-            warnings.append("Could not create the composition canvas track — text-only sections may render short")
+            warn("Could not create the composition canvas track — text-only sections may render short")
         }
 
         // Render order: back layer first. project.layers[0] is the front.
@@ -132,7 +139,7 @@ enum CompositionBuilder {
         if anySolo && !project.layers.contains(where: {
             $0.solo && visible($0) && $0.kind != .null && $0.kind != .adjustment
         }) {
-            warnings.append("Solo is on for a Null/Adjustment layer — video layers are hidden")
+            warn("Solo is on for a Null/Adjustment layer — video layers are hidden")
         }
         // Track mattes: the layer above a matted layer is consumed as its
         // matte (not rendered standalone), like the tutorials.
@@ -150,27 +157,27 @@ enum CompositionBuilder {
             // layer above it.
             if visible(layer), anySolo, !layer.solo, i > 0,
                project.layers[i - 1].solo, project.layers[i - 1].enabled {
-                warnings.append("Solo is on \(project.layers[i - 1].name) (matte source) but not \(layer.name) — both are hidden")
+                warn("Solo is on \(project.layers[i - 1].name) (matte source) but not \(layer.name) — both are hidden")
             }
             guard layer.enabled, !anySolo || layer.solo else { continue }
             // Guide base never exports: don't consume its matte
             // source in export (source renders standalone there).
             if forExport, layer.guideLayer { continue }
             guard layer.kind != .adjustment, layer.kind != .null, i > 0 else {
-                warnings.append("Track Matte on \(layer.name) needs a layer above it and can't be on an Adjustment/Null layer")
+                warn("Track Matte on \(layer.name) needs a layer above it and can't be on an Adjustment/Null layer")
                 continue
             }
             let source = project.layers[i - 1]
             guard source.enabled else {
-                warnings.append("Track Matte source \(source.name) is hidden — no matte applied")
+                warn("Track Matte source \(source.name) is hidden — no matte applied")
                 continue
             }
             if forExport, source.guideLayer {
-                warnings.append("Track Matte source above \(layer.name) is a Guide Layer — guides never export, so no matte is applied in the export")
+                warn("Track Matte source above \(layer.name) is a Guide Layer — guides never export, so no matte is applied in the export")
                 continue
             }
             guard source.kind != .null, source.kind != .adjustment else {
-                warnings.append("Track Matte source above \(layer.name) is a Null/Adjustment layer — no matte applied")
+                warn("Track Matte source above \(layer.name) is a Null/Adjustment layer — no matte applied")
                 continue
             }
             matteSourceID[layer.id] = source.id
@@ -191,40 +198,40 @@ enum CompositionBuilder {
             for effect in layer.effects
             where effect.enabled && layer.effectsEnabled && !outsideComp {
                 if EffectCatalog.spec(effect.type) == nil {
-                    warnings.append("Unknown effect \(effect.type) on \(layer.name) — ignored")
+                    warn("Unknown effect \(effect.type) on \(layer.name) — ignored")
                 }
                 guard effect.type == "lutFile" else { continue }
                 guard let name = effect.fileName,
                       let parseable = Self.lutParseable(url: mediaURL(name)) else {
-                    warnings.append("LUT file missing on \(layer.name) — effect does nothing")
+                    warn("LUT file missing on \(layer.name) — effect does nothing")
                     continue
                 }
                 if !parseable {
-                    warnings.append("LUT file unreadable on \(layer.name) — effect does nothing")
+                    warn("LUT file unreadable on \(layer.name) — effect does nothing")
                 }
             }
             if layer.kind == .video, !outsideComp,
                !layer.timeRemapKeyframes.isEmpty {
-                warnings.append(layer.timeRemapKeyframes.count == 1
+                warn(layer.timeRemapKeyframes.count == 1
                     ? "\(layer.name) has one time-remap keyframe — add a second and bake it, or preview/export ignores it"
                     : "\(layer.name) has unbaked time remap — bake it, or preview/export ignores it")
             }
             if outsideComp, layer.kind != .video, layer.kind != .null,
                layer.kind != .adjustment {
-                warnings.append("\(layer.name) is outside the comp — not rendered")
+                warn("\(layer.name) is outside the comp — not rendered")
             }
             switch layer.kind {
             case .video:
                 if outsideComp {
                     // Never active: skip asset/track loading entirely
                     // (rebuilds run ~8x/s during drags).
-                    warnings.append("\(layer.name) is outside the comp — not rendered")
+                    warn("\(layer.name) is outside the comp — not rendered")
                     snapshots.append(snapshot)
                     continue
                 }
                 guard let fileName = layer.mediaFileName,
                       FileManager.default.fileExists(atPath: mediaURL(fileName).path) else {
-                    warnings.append("Missing clip file for \(layer.name)")
+                    warn("Missing clip file for \(layer.name)")
                     continue
                 }
                 let asset = AVURLAsset(url: mediaURL(fileName))
@@ -232,7 +239,7 @@ enum CompositionBuilder {
                       let track = composition.addMutableTrack(withMediaType: .video,
                                                               preferredTrackID: kCMPersistentTrackID_Invalid)
                 else {
-                    warnings.append("Could not read clip \(layer.name)")
+                    warn("Could not read clip \(layer.name)")
                     continue
                 }
                 // Clamp to the video track, not the asset: a longer
@@ -250,7 +257,7 @@ enum CompositionBuilder {
                     trackEnd: assetDur,
                     timelineRoomSource: timelineRoom * layer.speed)
                 guard let insert else {
-                    warnings.append(layer.start >= totalDuration
+                    warn(layer.start >= totalDuration
                         ? "\(layer.name) starts after the comp end — not rendered"
                         : "\(layer.name) is trimmed past its clip end — not rendered")
                     continue
@@ -273,7 +280,7 @@ enum CompositionBuilder {
                                              toDuration: CMTime(seconds: effectiveDuration, preferredTimescale: 600))
                     }
                 } catch {
-                    warnings.append("Could not place clip \(layer.name) on the timeline")
+                    warn("Could not place clip \(layer.name) on the timeline")
                     continue
                 }
                 // Layer stretched past its clip end: black tail at
@@ -284,7 +291,7 @@ enum CompositionBuilder {
                        < layer.duration * layer.speed - insert.skipped - 0.05,
                    timelineRoom * layer.speed
                        > layer.duration * layer.speed - insert.skipped {
-                    warnings.append("\(layer.name) is longer than its clip — the part past the clip end renders black")
+                    warn("\(layer.name) is longer than its clip — the part past the clip end renders black")
                 }
                 snapshot.trackID = track.trackID
                 snapshot.preferredTransform = srcVideo.preferredTransform
@@ -339,7 +346,7 @@ enum CompositionBuilder {
                                         fadeIn: layer.audioFadeIn,
                                         fadeOut: layer.audioFadeOut)
                         audioParams.append(params)
-                    } catch { warnings.append("Clip audio for \(layer.name) could not be added") }
+                    } catch { warn("Clip audio for \(layer.name) could not be added") }
                 }
             case .text:
                 if !outsideComp, layer.textAnim == "none" {
@@ -348,14 +355,14 @@ enum CompositionBuilder {
                     snapshot.textImage = TextRenderer.render(layer: layer, compSize: project.compSize)
                     if snapshot.textImage == nil
                         && !layer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        warnings.append("Text on \(layer.name) could not be drawn — try a smaller size")
+                        warn("Text on \(layer.name) could not be drawn — try a smaller size")
                     }
                 }
             case .shape:
                 if !outsideComp {
                     snapshot.textImage = ShapeRenderer.render(layer: layer, compSize: project.compSize)
                     if snapshot.textImage == nil {
-                        warnings.append("Shape on \(layer.name) could not be drawn")
+                        warn("Shape on \(layer.name) could not be drawn")
                     }
                 }
             case .image:
@@ -366,10 +373,10 @@ enum CompositionBuilder {
                         url: mediaURL(fileName),
                         maxDimension: project.stillImageMaxDimension)
                     if snapshot.stillImage == nil {
-                        warnings.append("Missing image file for \(layer.name)")
+                        warn("Missing image file for \(layer.name)")
                     }
                 } else {
-                    warnings.append("Missing image file for \(layer.name)")
+                    warn("Missing image file for \(layer.name)")
                 }
             case .adjustment, .solid, .null:
                 break
@@ -411,13 +418,13 @@ enum CompositionBuilder {
                                         fadeIn: audio.fadeIn, fadeOut: audio.fadeOut)
                         audioParams.append(params)
                     } else {
-                        warnings.append("Song could not be added — export will have no song")
+                        warn("Song could not be added — export will have no song")
                     }
                 } else {
-                    warnings.append("Song is missing or unreadable — export will have no song")
+                    warn("Song is missing or unreadable — export will have no song")
                 }
             } else {
-                warnings.append("Song is missing or unreadable — export will have no song")
+                warn("Song is missing or unreadable — export will have no song")
             }
         }
 
@@ -436,7 +443,7 @@ enum CompositionBuilder {
             if let srcID = matteSourceID[snapshots[i].layer.id],
                snapshotByID[srcID] == nil {
                 snapshots[i].matteMissing = true
-                warnings.append("Track Matte source for \(snapshots[i].layer.name) could not load — base hidden by empty matte")
+                warn("Track Matte source for \(snapshots[i].layer.name) could not load — base hidden by empty matte")
             }
             if let srcID = matteSourceID[snapshots[i].layer.id],
                let matte = snapshotByID[srcID] {
@@ -525,9 +532,9 @@ enum CompositionBuilder {
                                 videoComposition: videoComposition,
                                 audioMix: audioMix,
                                 duration: totalDuration,
-                                warnings: warnings.count > 20
-                                    ? Array(warnings.prefix(19))
-                                        + ["…and \(warnings.count - 19) more warnings"]
+                                warnings: warningOverflow > 0
+                                    ? warnings
+                                        + ["…and \(warningOverflow) more warnings"]
                                     : warnings)
     }
 }
