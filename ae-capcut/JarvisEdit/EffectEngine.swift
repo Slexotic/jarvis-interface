@@ -70,7 +70,9 @@ enum EffectEngine {
         case "curves", "invert", "fill", "ccLens", "fisheye",
              "choker", "deepGlow":
             if effect.intensity == 0 { return image }
-        case "tilt3d":
+        case "tilt3d", "dropShadow":
+            // Drop Shadow 0/0 still darkened semi-transparent
+            // layers (silhouette under the layer).
             if effect.intensity == 0 && effect.secondary == 0 { return image }
         case "levels":
             if effect.intensity == 0 && effect.secondary == 1 { return image }
@@ -399,9 +401,10 @@ enum EffectEngine {
             if outsideRange { return image }
             // Cap at half the layer like fade: short clips never
             // cleared the veil (0.5s clip, 0.35s dip = 28% veil).
+            if effect.intensity <= 0.001 { return image }
             let dip = layerDuration > 0
-                ? min(max(0.05, effect.intensity), layerDuration / 2)
-                : max(0.05, effect.intensity)
+                ? min(effect.intensity, layerDuration / 2)
+                : effect.intensity
             let edge = min(localTime, max(0, layerDuration - localTime))
             let alpha = max(0, 1 - edge / dip)
             guard alpha > 0.001 else { return image }
@@ -1102,6 +1105,22 @@ extension EffectEngine {
         return data
     }
 
+    /// .cube text decode: UTF-16/32 BOM files (older Windows
+    /// tools) decoded as lossy UTF-8 became NUL-interleaved junk
+    /// and the LUT silently did nothing.
+    static func decodeCubeText(_ data: Data) -> String {
+        let b = [UInt8](data.prefix(4))
+        if b.count >= 4, (b[0] == 0xFF && b[1] == 0xFE && b[2] == 0 && b[3] == 0)
+            || (b[0] == 0 && b[1] == 0 && b[2] == 0xFE && b[3] == 0xFF) {
+            if let s = String(data: data, encoding: .utf32) { return s }
+        }
+        if b.count >= 2, (b[0] == 0xFF && b[1] == 0xFE)
+            || (b[0] == 0xFE && b[1] == 0xFF) {
+            if let s = String(data: data, encoding: .utf16) { return s }
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func loadCube(fileName rawName: String) -> (size: Int, data: Data)? {
         guard let fileName = safeMediaFileName(rawName) else { return nil }
         let docs = FileManager.default.urls(for: .documentDirectory,
@@ -1130,7 +1149,7 @@ extension EffectEngine {
               let raw = try? Data(contentsOf: url),
               // Lossy decode: a Latin-1 byte in a TITLE line must not
               // silently kill the whole LUT.
-              let text = Optional(String(decoding: raw, as: UTF8.self)),
+              let text = Optional(decodeCubeText(raw)),
               let parsed = CubeLUT.parse(text) else {
             lutFileCacheLock.lock()
             if lutFailCache.count >= 16, let k = lutFailCache.keys.first {

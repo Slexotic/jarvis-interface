@@ -352,9 +352,13 @@ struct JELayer: Codable, Identifiable, Equatable {
 
     /// Generic keyframed value (transform properties and effect params).
     func keyframedValue(key: String, fallback: Double, atLocalTime t: Double) -> Double {
-        guard let kfs = keyframes[key], !kfs.isEmpty else {
-            return fallback
-        }
+        // Non-finite keyframes poison sorts (comparator not a
+        // strict weak ordering) and interpolate to NaN.
+        let rawKfs = keyframes[key] ?? []
+        let kfs = rawKfs.contains { !$0.time.isFinite || !$0.value.isFinite }
+            ? rawKfs.filter { $0.time.isFinite && $0.value.isFinite }
+            : rawKfs
+        guard !kfs.isEmpty else { return fallback }
         // Writers + sanitize keep tracks sorted. Verify fully for
         // small tracks, sample long ones (endpoints + stride): a
         // reversed 100-kf track evaluated as its last value.
@@ -440,14 +444,25 @@ struct JELayer: Codable, Identifiable, Equatable {
     }
 
     func evaluatedTransform(atLocalTime t: Double) -> JETransform {
+        // NaN base -> sanitize defaults, not 0 (0 scale/opacity
+        // collapsed the layer invisibly at the origin).
+        func fallbackDefault(_ p: TransformProperty) -> Double {
+            switch p {
+            case .anchorX, .anchorY: return 0.5
+            case .positionX: return 540
+            case .positionY: return 960
+            case .scaleX, .scaleY, .opacity: return 100
+            case .rotation: return 0
+            }
+        }
         var tr = transform
         if keyframes.isEmpty {
             // Fast path (common case): clamp base only, no
             // per-property dictionary lookups every frame.
             for p in TransformProperty.allCases {
                 let base = transform.value(for: p)
-                tr.set(base.isFinite ? min(max(base, -10000), 10000) : 0,
-                       for: p)
+                tr.set(base.isFinite ? min(max(base, -10000), 10000)
+                       : fallbackDefault(p), for: p)
             }
         } else {
         for p in TransformProperty.allCases {
@@ -456,7 +471,7 @@ struct JELayer: Codable, Identifiable, Equatable {
             // opacity collapsed the layer invisibly at the origin).
             let base = transform.value(for: p)
             tr.set(v.isFinite ? min(max(v, -10000), 10000)
-                   : (base.isFinite ? base : 0), for: p)
+                   : (base.isFinite ? base : fallbackDefault(p)), for: p)
         }
         }
         tr.scaleX = min(max(tr.scaleX, -1000), 1000)
@@ -781,7 +796,7 @@ enum EffectCatalog {
                    paramName: "Spin °", paramRange: -720...720, paramDefault: 180,
                    secondaryName: "Decay sec", secondaryRange: 0.05...1.5, secondaryDefault: 0.4),
         EffectSpec(type: "fadeInOut", name: "Fade In / Out", category: "Transition",
-                   paramName: "Fade sec", paramRange: 0.05...2, paramDefault: 0.3,
+                   paramName: "Fade sec", paramRange: 0...2, paramDefault: 0.3,
                    secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
         EffectSpec(type: "chromaKey", name: "Chroma Key (Keylight-style)", category: "Keying",
                    paramName: "Tolerance %", paramRange: 1...80, paramDefault: 32,
@@ -865,7 +880,7 @@ enum EffectCatalog {
                    paramName: "Amount %", paramRange: 0...100, paramDefault: 70,
                    secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
         EffectSpec(type: "dip", name: "Dip to Black / White", category: "Transition",
-                   paramName: "Dip sec", paramRange: 0.05...2, paramDefault: 0.35,
+                   paramName: "Dip sec", paramRange: 0...2, paramDefault: 0.35,
                    secondaryName: "0=Black 1=White", secondaryRange: 0...1, secondaryDefault: 0),
         EffectSpec(type: "whipPan", name: "Whip Pan Blur (on layer start)", category: "Transition",
                    paramName: "Blur px", paramRange: 0...160, paramDefault: 70,
@@ -973,7 +988,7 @@ enum EffectCatalog {
                 if t == "grading" { t = "grade" }
                 return t
             }
-            .filter { $0 != "effect" }
+            .filter { !["effect", "and", "the", "a", "an"].contains($0) }
             .allSatisfy { hay.contains($0) }
     }
     static var categories: [String] {
@@ -1132,10 +1147,11 @@ enum GeometricEffects {
         case "fadeInOut":
             // Cap fade at half the layer: short clips never reached
             // full opacity (0.5s clip, 0.3s fade peaked at 83%).
-            let fade = duration > 0
-                ? min(max(0.05, intensity), duration / 2)
-                : max(0.05, intensity)
-            c.opacity = min(1, local / fade, max(0, (duration - local) / fade))
+            if intensity > 0.001 {
+                let fade = duration > 0
+                    ? min(intensity, duration / 2) : intensity
+                c.opacity = min(1, local / fade, max(0, (duration - local) / fade))
+            }
         case "bounce":
             let decay = max(0.1, secondary)
             let osc = cos(local / decay * Double.pi * 3) * exp(-local / decay * 2)
@@ -1158,6 +1174,8 @@ enum BeatDetection {
                       minInterval: Double = 0.24) -> [Double] {
         guard peaks.count > 8, duration.isFinite, duration > 0.5,
               minInterval.isFinite, minInterval >= 0 else { return [] }
+        // One NaN/negative peak poisoned flux for two buckets.
+        let peaks = peaks.map { $0.isFinite ? max(0, $0) : 0 }
         let bucketDur = duration / Double(peaks.count)
         // Onset strength = positive energy flux vs local average.
         var flux = [Double](repeating: 0, count: peaks.count)
@@ -1413,6 +1431,11 @@ extension JELayer {
         trimStart = min(max(finite(trimStart, 0), 0), 86400)
         speed = min(max(finite(speed, 1), 0.1), 4)
         sourceDuration = min(max(finite(sourceDuration, 0), 0), 86400)
+        // trimStart past the source rendered blank for the whole
+        // span (audio trims were fitted in cycle 1230; layer wasn't).
+        if sourceDuration > 0, timeRemapKeyframes.isEmpty {
+            trimStart = min(trimStart, max(0, sourceDuration - duration * speed))
+        }
         fontSize = min(max(finite(fontSize, 120), 8), 1000)
         volume = min(max(finite(volume, 1), 0), 1)
         audioFadeIn = min(max(finite(audioFadeIn, 0), 0), 30)

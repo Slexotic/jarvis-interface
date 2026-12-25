@@ -163,8 +163,9 @@ final class Exporter: ObservableObject {
                 // Corrupt media counts as present by fileExists but
                 // renders nothing; probe readability at export time.
                 if layer.kind == .video {
-                    guard !AVURLAsset(url: mediaURL(name))
-                        .tracks(withMediaType: .video).isEmpty
+                    let asset = AVURLAsset(url: mediaURL(name))
+                    guard asset.isPlayable, !asset.hasProtectedContent,
+                          !asset.tracks(withMediaType: .video).isEmpty
                     else { return false }
                 } else {
                     // CIImage(contentsOf:) is lazy: header-valid
@@ -184,7 +185,8 @@ final class Exporter: ObservableObject {
                     atPath: mediaURL(audio.fileName).path)
             else { return false }
             let asset = AVURLAsset(url: mediaURL(audio.fileName))
-            guard let track = asset.tracks(withMediaType: .audio).first
+            guard asset.isPlayable, !asset.hasProtectedContent,
+                  let track = asset.tracks(withMediaType: .audio).first
             else { return false }
             let trackEnd = track.timeRange.start.seconds
                 + track.timeRange.duration.seconds
@@ -434,7 +436,7 @@ final class Exporter: ObservableObject {
     }
 
     func saveToPhotos() {
-        guard let url = exportedURL, !savedToPhotos, !isSavingToPhotos
+        guard let url = exportedURL, !isSavingToPhotos
         else { return }
         // File pruned/deleted since render: Photos would report success
         // for an empty change request. Fail loudly instead.
@@ -442,6 +444,15 @@ final class Exporter: ObservableObject {
         guard size > 0 else {
             exportedURL = nil
             message = "Export file is gone — render again"
+            return
+        }
+        // Photos duplicates the file; fail early with a clear
+        // message instead of a generic late "Save failed".
+        if let values = try? url.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let free = values.volumeAvailableCapacityForImportantUsage,
+           free < Int64(size) + 20_000_000 {
+            message = "Not enough free storage to save to Photos (needs about \(size / 1_000_000)MB free) — free up space or use Share / Save to Files"
             return
         }
         isSavingToPhotos = true
@@ -524,8 +535,19 @@ extension Exporter {
             $0.pathExtension.lowercased() == "mp4"
                 && ((try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true)
         }
-        for file in mp4s.filter({ !keep.contains($0) }).dropFirst(max(0, maxKeep - keep.count)) {
-            try? FileManager.default.removeItem(at: file)
+        // Count cap AND byte cap: five multi-GB renders could
+        // fill the phone. Kept files always survive.
+        var keptCount = keep.count
+        var keptBytes: Int64 = 0
+        for file in mp4s {
+            let size = Int64((try? file.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            if keep.contains(file) { keptBytes += size; continue }
+            keptCount += 1
+            keptBytes += size
+            if keptCount > maxKeep || keptBytes > 2_000_000_000 {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
     }
 }

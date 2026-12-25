@@ -1632,7 +1632,7 @@ struct EffectControlsPanel: View {
             }
             .background(JETheme.background)
             .fileImporter(isPresented: $showLUTImporter,
-                          allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data],
+                          allowedContentTypes: [UTType(importedAs: "com.exotic.cube")],
                           allowsMultipleSelection: false) { result in
                 if case .failure(let error) = result {
                     if (error as NSError).code != NSUserCancelledError {
@@ -3121,14 +3121,14 @@ struct ExportView: View {
                     Button {
                         exporter.saveToPhotos()
                     } label: {
-                        Label(exporter.savedToPhotos ? "Saved to Photos" : exporter.isSavingToPhotos ? "Saving…" : "Save to Photos",
+                        Label(exporter.isSavingToPhotos ? "Saving…" : exporter.savedToPhotos ? "Save to Photos Again" : "Save to Photos",
                               systemImage: exporter.savedToPhotos
                                 ? "checkmark.circle.fill" : "square.and.arrow.down")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(exporter.savedToPhotos || exporter.isSavingToPhotos)
+                    .disabled(exporter.isSavingToPhotos)
                     Button {
                         shareURL = exporter.exportedURL
                         showShare = true

@@ -298,8 +298,12 @@ final class ProjectStore: ObservableObject {
         return d
     }()
     static let exportsDir: URL = {
-        let d = Self.documents.appendingPathComponent("Exports", isDirectory: true)
+        var d = Self.documents.appendingPathComponent("Exports", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        // Re-renderable multi-GB MP4s must not inflate iCloud backup.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? d.setResourceValues(values)
         return d
     }()
     func mediaURL(_ fileName: String) -> URL {
@@ -938,6 +942,18 @@ final class ProjectStore: ObservableObject {
             if trackEnd.isFinite, trackEnd > 0 { dur = min(assetDur, trackEnd) }
         }
         let hasAudio = ((try? await asset.loadTracks(withMediaType: .audio)) ?? []).isEmpty == false
+        // Unsupported codec (AV1/VP9 on this phone) or DRM imported
+        // "successfully" then previewed/exported black.
+        let playable = (try? await asset.load(.isPlayable)) ?? false
+        let protectedContent = (try? await asset.load(.hasProtectedContent)) ?? false
+        // Embedded subtitles/captions are not carried into the
+        // edit; say so instead of dropping them silently.
+        var hasSubtitles = false
+        for type in [AVMediaType.subtitle, .text, .closedCaption] {
+            if !((try? await asset.loadTracks(withMediaType: type)) ?? []).isEmpty {
+                hasSubtitles = true
+            }
+        }
         // Dimension/fps cap: 8K/240fps imports autosaved then
         // jetsammed preview on every launch before user could delete.
         var tooBigNote: String? = nil
@@ -958,6 +974,13 @@ final class ProjectStore: ObservableObject {
             guard dur.isFinite, dur > 0.01, hasVideo else {
                 try? FileManager.default.removeItem(at: url)
                 statusMessage = "Couldn't read \(displayName) as video — not added"
+                return false
+            }
+            guard playable, !protectedContent else {
+                try? FileManager.default.removeItem(at: url)
+                statusMessage = protectedContent
+                    ? "\(displayName) is DRM-protected — it can't be used in an edit"
+                    : "\(displayName) uses a codec this phone can't play — convert it to H.264/HEVC first"
                 return false
             }
             if let tooBigNote {
@@ -1003,6 +1026,7 @@ final class ProjectStore: ObservableObject {
             playhead = layer.start  // imported clip in view, not off-screen
             statusMessage = (layer.start + dur > 3600 ? "Added \(displayName) at \(String(format: "%.1f", layer.start))s (first hour; trim to use more)" : "Added \(displayName) at \(String(format: "%.1f", layer.start))s")
                 + (layer.muted ? " — clip audio muted, song is playing" : "")
+                + (hasSubtitles ? " — embedded subtitles aren't carried into the edit" : "")
                 + matteNote
             return true
         }
@@ -1029,6 +1053,9 @@ final class ProjectStore: ObservableObject {
         let asset = AVURLAsset(url: url)
         let dur = (try? await asset.load(.duration).seconds) ?? 0
         let hasAudio = ((try? await asset.loadTracks(withMediaType: .audio)) ?? []).isEmpty == false
+        let hasVideoTrack = ((try? await asset.loadTracks(withMediaType: .video)) ?? []).isEmpty == false
+        let playable = (try? await asset.load(.isPlayable)) ?? false
+        let protectedContent = (try? await asset.load(.hasProtectedContent)) ?? false
         return await MainActor.run {
             guard token == audioImportToken, generation == importGeneration else {
                 try? FileManager.default.removeItem(at: url)
@@ -1038,6 +1065,20 @@ final class ProjectStore: ObservableObject {
             guard dur.isFinite, dur > 0.01, hasAudio else {
                 try? FileManager.default.removeItem(at: url)
                 statusMessage = "Couldn't read \(displayName) as audio — song unchanged"
+                return false
+            }
+            // A video file with an audio extension became the song
+            // and its picture was silently discarded.
+            guard !hasVideoTrack else {
+                try? FileManager.default.removeItem(at: url)
+                statusMessage = "\(displayName) is actually a video file — import it as a clip, or extract its audio first"
+                return false
+            }
+            guard playable, !protectedContent else {
+                try? FileManager.default.removeItem(at: url)
+                statusMessage = protectedContent
+                    ? "\(displayName) is DRM-protected — it can't be used as the song"
+                    : "\(displayName) uses a codec this phone can't play — convert it to AAC/MP3 first"
                 return false
             }
             cancelAudioScans()  // old song's scans are moot now
@@ -1070,6 +1111,7 @@ final class ProjectStore: ObservableObject {
             statusMessage = "Song set: \(displayName) — Auto-Detect Beats is in the Project tab; Undo restores previous"
                 + (mutedCount > 0 ? "; muted \(mutedCount) clip(s) under the song" : "")
                 + (self.project.beats.isEmpty ? "" : "; existing beat markers kept — re-detect if they no longer line up")
+                + (dur > 3600 ? "; only the first hour can export — trim the song file to use a later section" : "")
             return true
         }
     }

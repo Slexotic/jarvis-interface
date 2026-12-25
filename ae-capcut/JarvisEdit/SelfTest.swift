@@ -279,10 +279,12 @@ enum AESelfTest {
                                                   compSize: compSize, progress: 1)
         check("text animator renders start/end",
               textStart != nil && textEnd != nil)
-        if let a = textStart, let b = textEnd {
-            check("text animator frames differ",
-                  bytes(of: CIImage(cgImage: a), context: context, rect: rect)
-                    != bytes(of: CIImage(cgImage: b), context: context, rect: rect))
+        if let a = textStart, let b = textEnd,
+           let ba = bytes(of: CIImage(cgImage: a), context: context, rect: rect),
+           let bb = bytes(of: CIImage(cgImage: b), context: context, rect: rect) {
+            check("text animator frames differ", ba != bb)
+        } else {
+            check("text animator frames differ", false)
         }
         // Non-nil CGImage can be fully transparent: count alpha.
         func hasVisiblePixels(_ img: CGImage?) -> Bool {
@@ -480,11 +482,11 @@ enum AESelfTest {
         alignLayer.textAlignment = "right"
         let rightImg = TextRenderer.renderAnimated(
             layer: alignLayer, compSize: compSize, progress: 1)
-        if let l = leftImg, let r = rightImg {
-            check("text animator alignment moves text",
-                  bytes(of: CIImage(cgImage: l), context: context, rect: rect)
-                    != bytes(of: CIImage(cgImage: r), context: context,
-                             rect: rect))
+        if let l = leftImg, let r = rightImg,
+           let bl = bytes(of: CIImage(cgImage: l), context: context, rect: rect),
+           let br = bytes(of: CIImage(cgImage: r), context: context,
+                          rect: rect) {
+            check("text animator alignment moves text", bl != br)
         } else {
             check("text animator alignment moves text", false)
         }
@@ -495,11 +497,11 @@ enum AESelfTest {
         alignLayer.textShadow = true
         let shadow = TextRenderer.renderAnimated(
             layer: alignLayer, compSize: compSize, progress: 1)
-        if let a = noShadow, let b = shadow {
-            check("text animator shadow paints",
-                  bytes(of: CIImage(cgImage: a), context: context, rect: rect)
-                    != bytes(of: CIImage(cgImage: b), context: context,
-                             rect: rect))
+        if let a = noShadow, let b = shadow,
+           let ba = bytes(of: CIImage(cgImage: a), context: context, rect: rect),
+           let bb = bytes(of: CIImage(cgImage: b), context: context,
+                          rect: rect) {
+            check("text animator shadow paints", ba != bb)
         } else {
             check("text animator shadow paints", false)
         }
