@@ -1,19 +1,24 @@
 #!/bin/bash
+# On the jarvis-edit branch only: the inherited Jarvis Pop workflow calls this
+# script, so build Jarvis Edit instead and place the .ipa where that workflow
+# uploads it from. The jarvis-pop branch keeps its own original script.
 set -euo pipefail
-cd "$(dirname "$0")"
-echo "Jarvis Pop build v3"
-brew install xcodegen
-base64 -D -i JarvisPop/jarvis-orb.png.b64 -o JarvisPop/jarvis-orb.png
-mkdir -p JarvisPop/Assets.xcassets/AppIcon.appiconset
-sips -z 920 920 JarvisPop/jarvis-orb.png --out /tmp/orb920.png
-sips --padToHeightWidth 1024 1024 --padColor 000000 /tmp/orb920.png --out /tmp/icon-alpha.png
-sips -s format jpeg /tmp/icon-alpha.png --out /tmp/icon-flat.jpg
-sips -s format png /tmp/icon-flat.jpg --out JarvisPop/Assets.xcassets/AppIcon.appiconset/icon-1024.png
-printf '%s' '{"images":[{"filename":"icon-1024.png","idiom":"ios-marketing","scale":"1x","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > JarvisPop/Assets.xcassets/AppIcon.appiconset/Contents.json
-printf '%s' '{"info":{"author":"xcode","version":1}}' > JarvisPop/Assets.xcassets/Contents.json
-xcodegen generate
-xcodebuild -project JarvisPop.xcodeproj -scheme JarvisPop -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-rm -rf Payload
-mkdir -p Payload
-cp -R build/Build/Products/Release-iphoneos/JarvisPop.app Payload/
-zip -r JarvisPop-unsigned.ipa Payload
+cd "$(dirname "$0")/.."
+echo "Jarvis Edit build via inherited workflow"
+bash jarvis-edit/build.sh
+cp jarvis-edit/JarvisEdit-unsigned.ipa jarvis-pop/JarvisPop-unsigned.ipa
+cp jarvis-edit/JarvisEdit-unsigned.ipa /tmp/JarvisEdit-unsigned.ipa
+# Best-effort: publish the .ipa to the jarvis-edit-ipa branch so it can be
+# downloaded without artifact auth. Failure here must not fail the build.
+set +e
+git config user.name "github-actions"
+git config user.email "actions@github.com"
+git fetch origin jarvis-edit-ipa
+git checkout -B jarvis-edit-ipa origin/jarvis-edit-ipa 2>/dev/null || git checkout --orphan jarvis-edit-ipa
+git rm -rf . >/dev/null 2>&1
+cp /tmp/JarvisEdit-unsigned.ipa JarvisEdit-unsigned.ipa
+git add JarvisEdit-unsigned.ipa
+git commit -m "JarvisEdit unsigned IPA build"
+git push origin jarvis-edit-ipa
+echo "publish step done (best effort)"
+exit 0
