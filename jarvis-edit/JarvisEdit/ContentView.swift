@@ -118,6 +118,8 @@ struct ContentView: View {
     @EnvironmentObject var store: ProjectStore
     @StateObject private var exporter = Exporter()
     @State private var panel: EditorPanel = .timeline
+    @State private var expandBlendMask = false
+    @State private var copiedKeyframeProperty: TransformProperty? = nil
     @State private var player = AVPlayer()
     @State private var isPlaying = false
     @State private var stallTicks = 0  // rate==0 while "playing" (interruption)
@@ -245,7 +247,7 @@ struct ContentView: View {
 
     // MARK: Header
     private var header: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 2) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(store.project.name)
@@ -270,8 +272,8 @@ struct ContentView: View {
                         .accessibilityLabel(exporter.isExporting
                             ? "Rendering, \(percentValue(exporter.progress)) percent. Tap to open Render Queue"
                             : "Render — opens Render Queue")
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .frame(minHeight: 40)
                         .background(JETheme.accent)
                         .foregroundColor(.black)
                         .clipShape(Capsule())
@@ -280,14 +282,14 @@ struct ContentView: View {
             }
             HStack(spacing: 6) {
                 Button { pause(); store.undo() } label: {
-                    VStack(spacing: 1) { Image(systemName: "arrow.uturn.backward"); Text("Undo").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "arrow.uturn.backward"); Text("Undo").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .disabled(!store.canUndo)
                 .opacity(store.canUndo ? 1 : 0.35)
                 .accessibilityLabel("Undo")
                 .accessibilityIdentifier("undo")
                 Button { pause(); store.redo() } label: {
-                    VStack(spacing: 1) { Image(systemName: "arrow.uturn.forward"); Text("Redo").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "arrow.uturn.forward"); Text("Redo").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .disabled(!store.canRedo)
                 .opacity(store.canRedo ? 1 : 0.35)
@@ -297,22 +299,22 @@ struct ContentView: View {
                     Button("Photos (video or image)") { showPhotoPicker = true }
                     Button("Files (video, song, image)") { showFileImporter = true }
                 } label: {
-                    VStack(spacing: 1) { Image(systemName: "photo.on.rectangle.angled"); Text("Import").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "photo.on.rectangle.angled"); Text("Import").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .disabled(importInFlight)
                 .opacity(importInFlight ? 0.35 : 1)
                 .accessibilityLabel("Import")
                 .accessibilityIdentifier("import")
                 Button { pause(); store.addTextLayer() } label: {
-                    VStack(spacing: 1) { Image(systemName: "textformat"); Text("Text").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "textformat"); Text("Text").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Text — add text layer")
                 Button { pause(); store.addAdjustmentLayer() } label: {
-                    VStack(spacing: 1) { Image(systemName: "circle.lefthalf.filled"); Text("Adj Layer").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "circle.lefthalf.filled"); Text("Adj Layer").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Adj Layer — add adjustment layer")
                 Button { pause(); store.addNullLayer() } label: {
-                    VStack(spacing: 1) { Image(systemName: "square.dashed"); Text("Null").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "square.dashed"); Text("Null").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Null — add null object")
                 Button {
@@ -321,7 +323,7 @@ struct ContentView: View {
                         ? "Guides: white thirds, yellow action-safe, cyan title-safe"
                         : "Guides off"
                 } label: {
-                    VStack(spacing: 1) { Image(systemName: "square.grid.3x3"); Text("Guides").font(.caption2) }.frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                    VStack(spacing: 1) { Image(systemName: "square.grid.3x3"); Text("Guides").font(.caption2) }.frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                         .foregroundColor(showGuides ? JETheme.accent : .white)
                 }
                 .accessibilityLabel("Guides — toggle guides")
@@ -342,7 +344,7 @@ struct ContentView: View {
                 .accessibilityHidden(true)  // announced via store
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.vertical, 2)
         .background(JETheme.panel)
         // Cap the whole header, not just the toolbar row: at
         // accessibility sizes Render/status starved the panel.
@@ -476,10 +478,14 @@ struct ContentView: View {
                     .onEnded { _ in dragStart = nil; dragWarned = false; store.flushUndoStep() }
             )
             }
-            // Adaptive: fixed 232 left the panel ~164pt (Timeline
-            // viewport ~27pt) on iPhone 12; scale with screen height.
+            // Portrait picture was ~78pt wide at 0.165 of an
+            // iPhone 12 screen (139pt tall x 9/16) — too small to
+            // judge an edit. 0.24 gives ~203pt tall / ~114pt wide
+            // for 9:16; header/transport/tab slimming reclaims
+            // ~27pt so the panel still gets ~285pt of the 763pt
+            // safe height. Non-portrait unchanged.
             .frame(height: store.project.height > store.project.width
-                   ? min(160, max(112, UIScreen.main.bounds.height * 0.165))
+                   ? min(212, max(148, UIScreen.main.bounds.height * 0.24))
                    : min(130, max(96, UIScreen.main.bounds.height * 0.14)))
             // .ignore would swallow the empty-state Import button
             // for VoiceOver; contain while it is on screen.
@@ -495,16 +501,16 @@ struct ContentView: View {
 
     // MARK: Transport
     private var transport: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 1) {
             HStack(spacing: 6) {
                 Button { seek(to: 0); store.playhead = 0 } label: {
                     Image(systemName: "backward.end.fill")
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                         .accessibilityLabel("Go to start")
                 }
                 Button { stepFrame(-1) } label: {
                     Image(systemName: "backward.frame.fill")
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                         .accessibilityLabel("Previous frame")
                 }
                 Button { jumpBeat(next: false) } label: {
@@ -512,13 +518,13 @@ struct ContentView: View {
                         Image(systemName: "chevron.left.to.line")
                         Text("Beat").font(.caption2)
                     }
-                    .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                    .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                     .accessibilityLabel("Previous beat")
                 }
                 Button { togglePlay() } label: {
                     Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 36))
-                        .frame(minWidth: 40, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 40, minHeight: 36).contentShape(Rectangle())
                         .foregroundColor(JETheme.accent)
                         .accessibilityLabel(isPlaying ? "Pause" : "Play")
                         .accessibilityIdentifier("playPause")
@@ -528,12 +534,12 @@ struct ContentView: View {
                         Image(systemName: "chevron.right.to.line")
                         Text("Beat").font(.caption2)
                     }
-                    .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                    .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                     .accessibilityLabel("Next beat")
                 }
                 Button { stepFrame(1) } label: {
                     Image(systemName: "forward.frame.fill")
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                         .accessibilityLabel("Next frame")
                 }
                 Button {
@@ -544,7 +550,7 @@ struct ContentView: View {
                     store.playhead = end
                 } label: {
                     Image(systemName: "forward.end.fill")
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                         .accessibilityLabel("Go to end")
                 }
             }
@@ -560,7 +566,7 @@ struct ContentView: View {
                 } label: {
                     Label("Add Beat", systemImage: "metronome")
                         .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(minHeight: 38).contentShape(Rectangle())
+                        .frame(minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Add Beat Marker")
                 .accessibilityIdentifier("addBeat")
@@ -574,7 +580,7 @@ struct ContentView: View {
                     Label("Marker", systemImage: "diamond.fill")
                         .foregroundColor(.cyan)
                         .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Add Composition Marker")
                 Button {
@@ -594,7 +600,7 @@ struct ContentView: View {
                     Label("Loop", systemImage: "repeat")
                         .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
                         .foregroundColor(loopPlayback ? JETheme.accent : JETheme.textDim)
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Loop Preview")
                 .accessibilityValue(loopPlayback ? "On" : "Off")
@@ -613,7 +619,7 @@ struct ContentView: View {
                           systemImage: "rectangle.on.rectangle")
                         .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
                         .foregroundColor(fullPreviewQuality ? JETheme.accent : JETheme.textDim)
-                        .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
+                        .frame(minWidth: 36, minHeight: 36).contentShape(Rectangle())
                 }
                 .accessibilityLabel(fullPreviewQuality ? "Full res — preview quality" : "Half res — preview quality")
                 .accessibilityIdentifier("previewQuality")
@@ -636,7 +642,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .background(JETheme.panel)
     }
@@ -697,11 +703,14 @@ struct ContentView: View {
                           onImportVideo: { if importInFlight { store.statusMessage = "Import already running — wait for it to finish" } else { showPhotoPicker = true } },
                           onImportFile: { if importInFlight { store.statusMessage = "Import already running — wait for it to finish" } else { showFileImporter = true } },
                           seek: { seek(to: $0) }, pause: { pause() },
-                          onOpenEffects: { panel = .effects })
+                          onOpenEffects: {
+                              expandBlendMask = true
+                              panel = .effects
+                          })
         case .transform:
-            TransformPanel()
+            TransformPanel(copiedKeyframeProperty: $copiedKeyframeProperty)
         case .effects:
-            EffectControlsPanel()
+            EffectControlsPanel(expandBlendMask: $expandBlendMask)
         case .project:
             ProjectPanel(onImportVideo: { if importInFlight { store.statusMessage = "Import already running — wait for it to finish" } else { showPhotoPicker = true } },
                          onImportFile: { if importInFlight { store.statusMessage = "Import already running — wait for it to finish" } else { showFileImporter = true } })
@@ -714,13 +723,13 @@ struct ContentView: View {
                 Button {
                     panel = p
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         Image(systemName: p.icon)
                         Text(p == .effects ? "Effects" : p.rawValue)
                             .font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 3)
                     .background(panel == p ? JETheme.panelLight : Color.clear)
                     .overlay(alignment: .top) {
                         Rectangle()

@@ -674,6 +674,9 @@ enum EffectEngine {
             return vec4(fg.rgb * s, outA);
         }
         """)
+    /// SelfTest gate: distinguishes a dead kernel (fallback step-mask
+    /// math) from wrong kernel math in the alpha checks below.
+    static var alphaRestoreAvailable: Bool { alphaRestoreKernel != nil }
 
     private static func alphaPreserving(_ effectImage: CIImage,
                                         over image: CIImage) -> CIImage {

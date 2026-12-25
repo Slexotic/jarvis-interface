@@ -287,6 +287,24 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             .padding(.vertical, 8)
         }
         .background(JETheme.panel)
+        // Overflow affordance: the scroll indicator only shows
+        // mid-scroll, so fade + chevron hint there are more tools.
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 0) {
+                LinearGradient(
+                    colors: [JETheme.panel.opacity(0), JETheme.panel],
+                    startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 24)
+                Image(systemName: "chevron.compact.right")
+                    .font(.caption.bold())
+                    .foregroundColor(JETheme.textDim)
+                    .frame(width: 16)
+                    .background(JETheme.panel)
+            }
+            .frame(maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private func toolButton(_ title: String, _ icon: String,
@@ -555,8 +573,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                             showBadges: showBadges,
                             showCriticalBadges: showCriticalBadges)
                 Spacer(minLength: 0)
-                // Selected clips get switches at narrower widths too:
-                // selection is when they're needed.
+                // Wide clips carry switches in-row; a selected
+                // narrow clip gets the floating pill in layerRow
+                // (3x44pt switches cannot fit inside it).
                 if width >= 280 { layerSwitches(layer) }
             }
     }
@@ -641,8 +660,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                     ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
                     : "\(layer.name) selected — Split above · filters in Effects tab"
             }
-            // Short clips have no room for eye/Solo/lock switches:
-            // long-press reaches them at any width.
+            // Short clips have no room for in-row eye/Solo/lock
+            // switches: selected ones get the pill in layerRow,
+            // long-press reaches them at any width regardless.
             .contextMenu { layerContextMenu(layer) }
             .modifier(LayerA11y(store: store, layer: layer,
                                 label: layerAccessibilityLabel(
@@ -651,13 +671,30 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                                 audioSelected: $audioSelected))
     }
 
+    /// Eye/Solo/lock for a selected clip too narrow to hold them:
+    /// a pill in the empty timeline space right of the clip (the
+    /// row's +160pt tail always leaves room for its 136pt). A
+    /// sibling in the full-width row ZStack, so it stays tappable
+    /// where an overlay spilling out of the clip might not.
+    private func selectedSwitchPill(_ layer: JELayer,
+                                    width: CGFloat) -> some View {
+        HStack(spacing: 0) { layerSwitches(layer) }
+            .background(JETheme.panelLight)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(JETheme.accent, lineWidth: 1))
+            .offset(x: CGFloat(layer.start * effPx) + width + 4)
+    }
+
     private func layerRow(_ layer: JELayer,
                           matteSourceIDs: Set<UUID>) -> some View {
         let selected = store.selectedLayerID == layer.id
         let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Switches need >=280pt (3x44 + padding + name); below that
-        // they overflowed under trim handles (cycle 1227). Badges
-        // yield in the >=280 band where switches squeeze the name.
+        // In-row switches need >=280pt (3x44 + padding + name);
+        // below that they overflowed under trim handles (cycle
+        // 1227), so a selected narrow clip gets a switch pill
+        // beside it instead. Badges yield in the >=280 band
+        // where switches squeeze the name.
         let showBadges = width >= 240 || (selected && width < 240)
         // SOLO/MATTE/GUIDE explain the picture; never hide them on
         // selection (150-239pt band drops only SHY/FX OFF/speed).
@@ -672,6 +709,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 .offset(x: CGFloat(layer.start * effPx))
             trimHandle(layer, left: false)
                 .offset(x: CGFloat(layer.start * effPx) + max(18, CGFloat(layer.duration * effPx) - 18))
+            if selected && !audioSelected && width < 280 {
+                selectedSwitchPill(layer, width: width)
+            }
         }
         .frame(width: contentWidth, height: 40, alignment: .topLeading)
     }
@@ -945,12 +985,23 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         }
                         let o = origin(for: layer)
                         let delta = Double(value.translation.width) / effPx
+                        // Snap BEFORE mutate: snapped() reads
+                        // store.project, which updateLayer holds
+                        // inout — overlapping access risk inside.
+                        let snappedStart = left
+                            ? store.snapped(o.start + delta,
+                                            excluding: layer.id,
+                                            threshold: 10 / effPx)
+                            : o.start
+                        let snappedEnd = left
+                            ? o.start + o.duration
+                            : store.snapped(o.start + o.duration + delta,
+                                            excluding: layer.id,
+                                            threshold: 10 / effPx)
                         store.updateLayer(layer.id) { l in
                             if left {
                                 // Trim head: start and source in-point move together.
-                                var d = store.snapped(o.start + delta,
-                                                      excluding: layer.id,
-                                                      threshold: 10 / effPx) - o.start
+                                var d = snappedStart - o.start
                                 d = max(d, -o.start)
                                 if l.kind == .video {
                                     d = max(d, -o.trim / max(l.speed, 0.01))
@@ -978,9 +1029,6 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                                     }
                                 }
                             } else {
-                                let snappedEnd = store.snapped(o.start + o.duration + delta,
-                                                               excluding: layer.id,
-                                                               threshold: 10 / effPx)
                                 var newDuration = min(max(0.05, 3600 - o.start),
                                                       max(min(0.1, o.duration), snappedEnd - o.start))
                                 if l.kind == .video, l.sourceDuration > 0 {

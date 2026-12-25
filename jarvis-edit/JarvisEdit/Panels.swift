@@ -101,6 +101,13 @@ struct TransformPanel: View {
 
     @EnvironmentObject var store: ProjectStore
     @State private var graphProperty: TransformProperty? = nil
+    /// Property whose keyframes were copied in-app this session
+    /// (owned by ContentView so it survives panel switches: copy,
+    /// pick another layer in Timeline, come back, paste). Reading
+    /// UIPasteboard in body to detect a paste target would trigger
+    /// the iOS paste-permission prompt on panel open, so the
+    /// paste row keys off this instead (see propertyRow).
+    @Binding var copiedKeyframeProperty: TransformProperty?
     @State private var collapsed: Set<String> = []
     @State private var numericProperty: TransformProperty? = nil
     @State private var numericText: String = ""
@@ -935,7 +942,12 @@ struct TransformPanel: View {
                 }
                 .accessibilityLabel("Enter \(p.label) value, currently \(p == .anchorX ? String(format: "%.0f pixels", value * Double(store.project.width)) : p == .anchorY ? String(format: "%.0f pixels", value * Double(store.project.height)) : String(format: "%.0f", value))")
             }
-            if !collapsed.contains(p.rawValue) {
+            // Icon row only when it has work: keyframed (copy/nav/
+            // graph/paste) or this property's keyframes were just
+            // copied in-app (paste target). Otherwise it was a
+            // lone paste button eating 40pt per property.
+            if !collapsed.contains(p.rawValue)
+                && (keyframed || copiedKeyframeProperty == p) {
             HStack(spacing: 4) {
                 Spacer()
                 if keyframed {
@@ -943,6 +955,7 @@ struct TransformPanel: View {
                         if let data = try? JSONEncoder().encode(kfs),
                            let text = String(data: data, encoding: .utf8) {
                             UIPasteboard.general.string = "AEKF1:\(p.rawValue):" + text
+                            copiedKeyframeProperty = p
                             store.statusMessage = "\(p.label) keyframes copied"
                         } else {
                             store.statusMessage = "Could not copy keyframes"
@@ -972,6 +985,19 @@ struct TransformPanel: View {
                                 .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle())
                         }
                         .accessibilityLabel("Open \(p.label) graph editor")
+                    } else if kfs.count == 1 {
+                        // Graph entry hint: the editor needs a
+                        // second keyframe; say so instead of the
+                        // graph button silently not existing yet.
+                        HStack(spacing: 3) {
+                            Image(systemName: "waveform.path.ecg")
+                            Text("Graph: add 1 more ◆").font(.caption2)
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .foregroundColor(JETheme.textDim)
+                        .frame(minHeight: 40)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Graph editor needs 2 keyframes — add one more")
                     }
                 }
                 Button {
@@ -1441,6 +1467,10 @@ struct GraphEditorSheet: View {
 
 struct EffectControlsPanel: View {
     @EnvironmentObject var store: ProjectStore
+    /// Set by the Timeline Blend/Matte/Mask signpost; consumed on
+    /// appear so that arrival lands with the group expanded,
+    /// while a plain tab tap still opens collapsed on effects.
+    @Binding var expandBlendMask: Bool
     @State private var lutEffectID: UUID? = nil
     @State private var lutGeneration = UUID()  // latest import wins
     @State private var showLUTImporter = false
@@ -1633,6 +1663,12 @@ struct EffectControlsPanel: View {
                 }
             }
             .background(JETheme.background)
+            .onAppear {
+                if expandBlendMask {
+                    showBlendMask = true
+                    expandBlendMask = false
+                }
+            }
             .fileImporter(isPresented: $showLUTImporter,
                           allowedContentTypes: [UTType(importedAs: "com.exotic.cube")],
                           allowsMultipleSelection: false) { result in
