@@ -311,7 +311,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             let labelStride = RulerLogic.labelStride(pxPerSecond: effPx,
                                                      totalSeconds: totalSeconds)
             for sec in stride(from: 0, through: Int(totalSeconds), by: labelStride) {
-                let x = CGFloat(sec) * effPx
+                let x = CGFloat(Double(sec) * effPx)
                 var tick = Path()
                 tick.move(to: CGPoint(x: x, y: size.height))
                 tick.addLine(to: CGPoint(x: x, y: size.height - 10))
@@ -420,6 +420,33 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         }
     }
 
+
+    private func layerAccessibilityLabel(_ layer: JELayer,
+                                         matteSourceIDs: Set<UUID>) -> String {
+        var parts = ["\(layer.name), \(layer.kind.label)",
+                     "starts \(String(format: "%.1f", layer.start)) seconds",
+                     "\(String(format: "%.1f", layer.duration)) seconds"]
+        if layer.locked { parts.append("locked") }
+        if !layer.enabled { parts.append("hidden") }
+        if layer.solo { parts.append("soloed") }
+        if layer.guideLayer { parts.append("guide layer, not exported") }
+        if layer.matteMode != "none" { parts.append("track matte") }
+        if layer.shy { parts.append("shy") }
+        if !layer.effectsEnabled && !layer.effects.isEmpty { parts.append("effects off") }
+        if layer.speed != 1 {
+            parts.append("speed \(String(format: "%.2g", layer.speed)) times")
+        }
+        if matteSourceIDs.contains(layer.id) { parts.append("track matte source") }
+        if layer.mask != nil || !layer.extraMasks.isEmpty {
+            parts.append(layer.masksEnabled ? "masked" : "masks off")
+        }
+        if layer.blendMode != "normal" {
+            parts.append("blend \(EffectCatalog.blendModeLabel(layer.blendMode))")
+        }
+        if layer.parentID != nil { parts.append("parented") }
+        return parts.joined(separator: ", ")
+    }
+
     private func layerRow(_ layer: JELayer,
                           matteSourceIDs: Set<UUID>) -> some View {
         let selected = store.selectedLayerID == layer.id
@@ -486,7 +513,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                     Text("S").font(.caption2.bold())
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
-                        .foregroundColor(layer.solo ? .yellow : .white.opacity(0.92))
+                        .foregroundColor(layer.solo ? Color.yellow : Color.white.opacity(0.92))
                 }
                 .accessibilityLabel(soloLabel)
                 .accessibilityValue(layer.solo ? "Soloed" : "Not soloed")
@@ -495,7 +522,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .font(.caption2)
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
-                        .foregroundColor(layer.locked ? .orange : .white.opacity(0.92))
+                        .foregroundColor(layer.locked ? Color.orange : Color.white.opacity(0.92))
                 }
                 .accessibilityLabel(lockLabel)
                 }
@@ -571,7 +598,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel(layer.name)
+            .accessibilityLabel(layerAccessibilityLabel(layer, matteSourceIDs: matteSourceIDs))
             .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
             .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
             .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {

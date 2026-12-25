@@ -971,7 +971,7 @@ final class ProjectStore: ObservableObject {
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
             sourceFPS = fps
             let px = abs(size.width) * abs(size.height)
-            if px > 3840 * 2160 * 1.1 || px * Double(fps) > 3840 * 2160 * 120 {
+            if px > 3840 * 2160 * 1.1 || Double(px) * Double(fps) > 3840 * 2160 * 120 {
                 tooBigNote = "\(Int(abs(size.width)))x\(Int(abs(size.height))) at \(Int(fps))fps is too large for this phone — export it at 4K/60 or lower first"
             }
         }
@@ -1735,13 +1735,11 @@ final class ProjectStore: ObservableObject {
                     selectedLayer?.keyframes[$0.rawValue] ?? [],
                     local: local) == nil
         }
-        var existing: Double? = nil
-        for axis in axes {
+        let existing = axes.compactMap { axis -> Double? in
             let track = layer.keyframes[axis.rawValue] ?? []
-            if let ix = Self.nearestKeyframeIndex(track, local: local) {
-                existing = track[ix].time; break
-            }
-        }
+            return Self.nearestKeyframeIndex(track, local: local)
+                .map { track[$0].time }
+        }.first
         statusMessage = capped
             ? "Keyframe limit reached (2000) for this track"
             : existing.map {
@@ -2583,8 +2581,8 @@ final class ProjectStore: ObservableObject {
         let songFile = audio.fileName
         statusMessage = "Detecting beats…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
-            let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
+            let cappedDur: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets = min(20000, max(400, Int(cappedDur * 50)))
             let peaks: [Float] = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             let found = BeatDetection.beats(fromPeaks: peaks, duration: duration)
             DispatchQueue.main.async {
@@ -2663,8 +2661,8 @@ final class ProjectStore: ObservableObject {
         let duration = audio.sourceDuration
         statusMessage = "Converting audio to keyframes…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
-            let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
+            let cappedDur: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets = min(20000, max(400, Int(cappedDur * 50)))
             let peaks: [Float] = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             DispatchQueue.main.async {
                 if self?.convertScanFlag === scanFlag {
