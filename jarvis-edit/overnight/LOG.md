@@ -3163,3 +3163,4 @@ Deferred: restore validate-first, matte source visible warning, preset sample wa
 - 1341. CI 51819170936 xcodebuild errors fixed: request.isCancelled (nonexistent), frame(minWidth:height:), Self.documents static init, $0 shadowing, buckets type-check, toolButton missing return, ~25 CGFloat/Double mixes (audit), timeline a11y label extracted.
 - 1342. CI 51824403207 build15: only 2 type-check timeouts left (ProjectStore convert guard, Timeline layerRow). Guard split into bools; badges/switches extracted to @ViewBuilder helpers.
 - 1343. CI 51825170834: self?. after guard-let-self fixed; layerRow content/context-menu extracted; solver-expression-time-threshold raised in build.sh (both builds).
+- 1344. CI 51828100141: type-check timeouts ProjectStore convert + Timeline layerRow. Convert completion extracted to applyConvertedAudio; layer clip extracted to layerClip helper.

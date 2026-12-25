@@ -580,19 +580,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
                 }
 
-    private func layerRow(_ layer: JELayer,
-                          matteSourceIDs: Set<UUID>) -> some View {
-        let selected = store.selectedLayerID == layer.id
-        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Switches need >=280pt (3x44 + padding + name); below that
-        // they overflowed under trim handles (cycle 1227). Badges
-        // yield in the >=280 band where switches squeeze the name.
-        let showBadges = width >= 240 || (selected && width < 240)
-        // SOLO/MATTE/GUIDE explain the picture; never hide them on
-        // selection (150-239pt band drops only SHY/FX OFF/speed).
-        let showCriticalBadges = showBadges || selected || width >= 90
-        return ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: 40)
+
+    private func layerClip(_ layer: JELayer, matteSourceIDs: Set<UUID>,
+                           width: CGFloat, selected: Bool,
+                           showBadges: Bool,
+                           showCriticalBadges: Bool) -> some View {
             layerRowContent(layer, matteSourceIDs: matteSourceIDs,
                             width: width, showBadges: showBadges,
                             showCriticalBadges: showCriticalBadges)
@@ -660,6 +652,25 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
             }
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    private func layerRow(_ layer: JELayer,
+                          matteSourceIDs: Set<UUID>) -> some View {
+        let selected = store.selectedLayerID == layer.id
+        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
+        // Switches need >=280pt (3x44 + padding + name); below that
+        // they overflowed under trim handles (cycle 1227). Badges
+        // yield in the >=280 band where switches squeeze the name.
+        let showBadges = width >= 240 || (selected && width < 240)
+        // SOLO/MATTE/GUIDE explain the picture; never hide them on
+        // selection (150-239pt band drops only SHY/FX OFF/speed).
+        let showCriticalBadges = showBadges || selected || width >= 90
+        return ZStack(alignment: .topLeading) {
+            Color.clear.frame(height: 40)
+            layerClip(layer, matteSourceIDs: matteSourceIDs,
+                      width: width, selected: selected,
+                      showBadges: showBadges,
+                      showCriticalBadges: showCriticalBadges)
             trimHandle(layer, left: true)
                 .offset(x: CGFloat(layer.start * effPx))
             trimHandle(layer, left: false)

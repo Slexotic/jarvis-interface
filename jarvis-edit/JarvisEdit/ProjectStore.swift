@@ -2664,136 +2664,149 @@ final class ProjectStore: ObservableObject {
             let cappedDur: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
             let buckets = min(20000, max(400, Int(cappedDur * 50)))
             let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
-            DispatchQueue.main.async {
-                if self?.convertScanFlag === scanFlag {
-                    self?.convertingAudio = false
-                    self?.convertScanFlag = nil
-                }
-                if scanFlag.isCancelled { return }
-                guard let self,
-                      let idx = self.project.layers.firstIndex(
-                        where: { $0.id == layerID }) else {
-                    self?.statusMessage = "Audio keyframes discarded — layer/song changed"
-                    return
-                }
-                let curAudio = self.project.audio
-                let audioSame: Bool = curAudio?.fileName == audio.fileName
-                    && curAudio?.start == audio.start
-                    && curAudio?.trimStart == audio.trimStart
-                    && curAudio?.trimEnd == audio.trimEnd
-                let audioSame2: Bool = curAudio?.sourceDuration == audio.sourceDuration
-                    && curAudio?.volume == audio.volume
-                    && curAudio?.fadeIn == audio.fadeIn
-                    && curAudio?.fadeOut == audio.fadeOut
-                let keysSame: Bool =
-                    self.project.layers[idx].keyframes["scaleX"] == scaleXAtStart
-                    && self.project.layers[idx].keyframes["scaleY"] == scaleYAtStart
-                guard !self.project.layers[idx].locked,
-                      audioSame, audioSame2, keysSame else {
-                    self.statusMessage = "Audio keyframes discarded — layer/song changed"
-                    return
-                }
-                let lay = self.project.layers[idx]
-                // Base from unkeyframed transform: playhead parked
-                // on a scale peak inflated the whole conversion.
-                let baseTr = lay.transform
-                let baseX = baseTr.scaleX.isFinite ? baseTr.scaleX : 100
-                let baseY = baseTr.scaleY.isFinite ? baseTr.scaleY : 100
-                let steps = min(499, max(1, Int((lay.duration * 12).rounded(.up))))
-                let step = lay.duration / Double(steps)
-                var kfs: [JEKeyframe] = []
-                var kfPeaks: [Double] = []
-                var kfEnvs: [Double] = []
-                var maxPeak = 0.0
-                for stepIndex in 0...steps {
-                    let t = Double(stepIndex) * step
-                    let songTime = lay.start + t - audio.start
-                        + audio.trimStart
-                    let peak: Double
-                    // Only the audible window: trimmed head/tail is
-                    // silence, not amplitude.
-                    if songTime >= audio.trimStart,
-                       songTime <= duration - audio.trimEnd,
-                       duration > 0, !peaks.isEmpty {
-                        // Max over the step window: single-bucket
-                        // sampling aliased transients away.
-                        // Centred window: future-window max made
-                        // the pulse lead the audio by up to a step.
-                        let b0 = Int(min(max((songTime - step / 2) / duration
-                            * Double(peaks.count), 0),
-                            Double(peaks.count - 1)))
-                        let b1 = Int(min(max((songTime + step / 2) / duration
-                            * Double(peaks.count), 0),
-                            Double(peaks.count - 1)))
-                        peak = Double(peaks[b0...max(b0, b1)].max() ?? 0)
-                        // Audible level: volume + fade envelope.
-                        let songLocal = songTime - audio.trimStart
-                        let songLen = max(0.01, duration
-                            - audio.trimStart - audio.trimEnd)
-                        var env = audio.volume
-                        if audio.fadeIn > 0 {
-                            env *= min(1, songLocal / audio.fadeIn)
-                        }
-                        if audio.fadeOut > 0 {
-                            env *= min(1, max(0, songLen - songLocal)
-                                       / audio.fadeOut)
-                        }
-                        kfEnvs.append(min(max(env, 0), 1))
-                    } else { peak = 0; kfEnvs.append(0) }
-                    maxPeak = max(maxPeak, peak)
-                    kfs.append(JEKeyframe(time: t,
-                                          value: baseX * (1 + peak * 0.35),
-                                          easing: .linear))
-                    kfPeaks.append(peak)
-                }
-                guard kfs.count >= 2 else {
-                    self.statusMessage = "Layer too short for audio keyframes"
-                    return
-                }
-                // Unreadable/silent/out-of-window song: never replace
-                // real Scale animation with flat keyframes.
-                guard !peaks.isEmpty, maxPeak > 0.001 else {  // inaudible floor, matches BeatDetection
-                    self.statusMessage = "No audio level found over this layer — Scale keyframes unchanged"
-                    return
-                }
-                // Volume 0 / fade envelope 0 across the window would
-                // zero every normalized peak: flat keyframes replacing
-                // real animation, claimed as success (cycle 1212).
-                guard (kfEnvs.max() ?? 0) > 0.001 else {
-                    self.statusMessage = "Song volume/fades are 0 over this layer — Scale keyframes unchanged"
-                    return
-                }
-                guard abs(baseX) > 0.01 || abs(baseY) > 0.01 else {
-                    self.statusMessage = "Layer scale is 0 — set a scale before converting audio"
-                    return
-                }
-                // Normalize raw peaks by p95 (one click must not
-                // suppress the pulse), THEN apply volume/fade
-                // envelope (normalizing after cancelled it).
-                let sortedPeaks = kfPeaks.sorted()
-                let p95 = sortedPeaks[min(sortedPeaks.count - 1,
-                    Int(Double(sortedPeaks.count) * 0.95))]
-                let normBase = p95 > 0 ? p95 : maxPeak
-                for i in kfs.indices {
-                    let n = min(1, kfPeaks[i] / normBase)
-                        * (kfEnvs.indices.contains(i) ? kfEnvs[i] : 1)
-                    kfPeaks[i] = n
-                    kfs[i].value = min(max(baseX * (1 + n * 0.35), -400), 400)
-                }
-                self.flushPendingUndo()  // async result: own undo step
-                self.project.layers[idx].keyframes["scaleX"] = kfs
-                self.project.layers[idx].keyframes["scaleY"] =
-                    kfs.enumerated().map { i, kf in
-                    var k = kf; k.id = UUID()
-                    // baseX==0 zeroes every X value; derive Y from the
-                    // peak directly instead of from the X value.
-                    k.value = min(max(baseY * (1 + (kfPeaks.indices.contains(i)
-                                            ? kfPeaks[i] : 0) * 0.35), -400), 400)
-                    return k
-                }
-                self.statusMessage = "Audio converted to Scale keyframes — Undo restores"
+            DispatchQueue.main.async { [weak self] in
+                self?.applyConvertedAudio(peaks: peaks, scanFlag: scanFlag,
+                                          layerID: layerID, audio: audio,
+                                          scaleXAtStart: scaleXAtStart,
+                                          scaleYAtStart: scaleYAtStart,
+                                          duration: duration)
             }
         }
+    }
+
+    private func applyConvertedAudio(peaks: [Float],
+                                     scanFlag: WaveformCancelFlag,
+                                     layerID: UUID, audio: JEAudio,
+                                     scaleXAtStart: [JEKeyframe]?,
+                                     scaleYAtStart: [JEKeyframe]?,
+                                     duration: Double) {
+
+            if self.convertScanFlag === scanFlag {
+                self.convertingAudio = false
+                self.convertScanFlag = nil
+            }
+            if scanFlag.isCancelled { return }
+            guard let idx = self.project.layers.firstIndex(
+                    where: { $0.id == layerID }) else {
+                self.statusMessage = "Audio keyframes discarded — layer/song changed"
+                return
+            }
+            let curAudio = self.project.audio
+            let audioSame: Bool = curAudio?.fileName == audio.fileName
+                && curAudio?.start == audio.start
+                && curAudio?.trimStart == audio.trimStart
+                && curAudio?.trimEnd == audio.trimEnd
+            let audioSame2: Bool = curAudio?.sourceDuration == audio.sourceDuration
+                && curAudio?.volume == audio.volume
+                && curAudio?.fadeIn == audio.fadeIn
+                && curAudio?.fadeOut == audio.fadeOut
+            let keysSame: Bool =
+                self.project.layers[idx].keyframes["scaleX"] == scaleXAtStart
+                && self.project.layers[idx].keyframes["scaleY"] == scaleYAtStart
+            guard !self.project.layers[idx].locked,
+                  audioSame, audioSame2, keysSame else {
+                self.statusMessage = "Audio keyframes discarded — layer/song changed"
+                return
+            }
+            let lay = self.project.layers[idx]
+            // Base from unkeyframed transform: playhead parked
+            // on a scale peak inflated the whole conversion.
+            let baseTr = lay.transform
+            let baseX = baseTr.scaleX.isFinite ? baseTr.scaleX : 100
+            let baseY = baseTr.scaleY.isFinite ? baseTr.scaleY : 100
+            let steps = min(499, max(1, Int((lay.duration * 12).rounded(.up))))
+            let step = lay.duration / Double(steps)
+            var kfs: [JEKeyframe] = []
+            var kfPeaks: [Double] = []
+            var kfEnvs: [Double] = []
+            var maxPeak = 0.0
+            for stepIndex in 0...steps {
+                let t = Double(stepIndex) * step
+                let songTime = lay.start + t - audio.start
+                    + audio.trimStart
+                let peak: Double
+                // Only the audible window: trimmed head/tail is
+                // silence, not amplitude.
+                if songTime >= audio.trimStart,
+                   songTime <= duration - audio.trimEnd,
+                   duration > 0, !peaks.isEmpty {
+                    // Max over the step window: single-bucket
+                    // sampling aliased transients away.
+                    // Centred window: future-window max made
+                    // the pulse lead the audio by up to a step.
+                    let b0 = Int(min(max((songTime - step / 2) / duration
+                        * Double(peaks.count), 0),
+                        Double(peaks.count - 1)))
+                    let b1 = Int(min(max((songTime + step / 2) / duration
+                        * Double(peaks.count), 0),
+                        Double(peaks.count - 1)))
+                    peak = Double(peaks[b0...max(b0, b1)].max() ?? 0)
+                    // Audible level: volume + fade envelope.
+                    let songLocal = songTime - audio.trimStart
+                    let songLen = max(0.01, duration
+                        - audio.trimStart - audio.trimEnd)
+                    var env = audio.volume
+                    if audio.fadeIn > 0 {
+                        env *= min(1, songLocal / audio.fadeIn)
+                    }
+                    if audio.fadeOut > 0 {
+                        env *= min(1, max(0, songLen - songLocal)
+                                   / audio.fadeOut)
+                    }
+                    kfEnvs.append(min(max(env, 0), 1))
+                } else { peak = 0; kfEnvs.append(0) }
+                maxPeak = max(maxPeak, peak)
+                kfs.append(JEKeyframe(time: t,
+                                      value: baseX * (1 + peak * 0.35),
+                                      easing: .linear))
+                kfPeaks.append(peak)
+            }
+            guard kfs.count >= 2 else {
+                self.statusMessage = "Layer too short for audio keyframes"
+                return
+            }
+            // Unreadable/silent/out-of-window song: never replace
+            // real Scale animation with flat keyframes.
+            guard !peaks.isEmpty, maxPeak > 0.001 else {  // inaudible floor, matches BeatDetection
+                self.statusMessage = "No audio level found over this layer — Scale keyframes unchanged"
+                return
+            }
+            // Volume 0 / fade envelope 0 across the window would
+            // zero every normalized peak: flat keyframes replacing
+            // real animation, claimed as success (cycle 1212).
+            guard (kfEnvs.max() ?? 0) > 0.001 else {
+                self.statusMessage = "Song volume/fades are 0 over this layer — Scale keyframes unchanged"
+                return
+            }
+            guard abs(baseX) > 0.01 || abs(baseY) > 0.01 else {
+                self.statusMessage = "Layer scale is 0 — set a scale before converting audio"
+                return
+            }
+            // Normalize raw peaks by p95 (one click must not
+            // suppress the pulse), THEN apply volume/fade
+            // envelope (normalizing after cancelled it).
+            let sortedPeaks = kfPeaks.sorted()
+            let p95 = sortedPeaks[min(sortedPeaks.count - 1,
+                Int(Double(sortedPeaks.count) * 0.95))]
+            let normBase = p95 > 0 ? p95 : maxPeak
+            for i in kfs.indices {
+                let n = min(1, kfPeaks[i] / normBase)
+                    * (kfEnvs.indices.contains(i) ? kfEnvs[i] : 1)
+                kfPeaks[i] = n
+                kfs[i].value = min(max(baseX * (1 + n * 0.35), -400), 400)
+            }
+            self.flushPendingUndo()  // async result: own undo step
+            self.project.layers[idx].keyframes["scaleX"] = kfs
+            self.project.layers[idx].keyframes["scaleY"] =
+                kfs.enumerated().map { i, kf in
+                var k = kf; k.id = UUID()
+                // baseX==0 zeroes every X value; derive Y from the
+                // peak directly instead of from the X value.
+                k.value = min(max(baseY * (1 + (kfPeaks.indices.contains(i)
+                                        ? kfPeaks[i] : 0) * 0.35), -400), 400)
+                return k
+            }
+            self.statusMessage = "Audio converted to Scale keyframes — Undo restores"
     }
 
     // MARK: Animation presets (save/apply effect stacks)
