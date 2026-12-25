@@ -13,6 +13,7 @@ enum ClipBaker {
         case rampIn    // slow -> fast (velocity ramp up)
         case rampOut   // fast -> slow
         case freeze    // freeze frame at trim start for the clip duration
+        case custom    // freeform time-remap keyframes on the layer
     }
 
     /// Render `layer`'s source range through the time mapping into `dest`.
@@ -44,12 +45,22 @@ enum ClipBaker {
 
         func sourceTime(forOutputFrame i: Int) -> Double {
             let p = Double(i) / Double(max(1, frameCount - 1))  // 0...1
+            if mode == .custom {
+                // Freeform velocity editing: keyframes map local -> source.
+                let local = p * layer.duration
+                let src = TimeRemapMapping.sourceTime(
+                    keyframes: layer.timeRemapKeyframes, local: local,
+                    fallback: layer.trimStart + local * layer.speed)
+                let maxSrc = max(layer.trimStart, layer.sourceDuration - 0.02)
+                return min(max(src, 0), max(0.01, maxSrc))
+            }
             let modeName: String
             switch mode {
             case .reverse: modeName = "reverse"
             case .rampIn: modeName = "rampIn"
             case .rampOut: modeName = "rampOut"
             case .freeze: modeName = "freeze"
+            case .custom: modeName = "freeze"
             }
             let mapped = TimeRemapCurve.mapped(mode: modeName, p: p)
             // Stay a hair inside the source: requesting the exact end time

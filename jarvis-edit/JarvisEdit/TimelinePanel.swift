@@ -86,9 +86,21 @@ struct TimelinePanel: View {
                     Button { store.addNullLayer() } label: {
                         Label("Null Object", systemImage: "square.dashed")
                     }
+                    Button { store.addShapeLayer() } label: {
+                        Label("Shape Layer", systemImage: "star")
+                    }
                 } label: {
                     Label("Add", systemImage: "plus.circle.fill")
                         .font(.subheadline.bold())
+                }
+                Menu {
+                    ForEach(["Wipe", "Distort", "Zoom", "Spin", "Flash", "Flicker"],
+                            id: \.self) { kind in
+                        Button(kind) { store.addTransitionPreset(kind) }
+                    }
+                } label: {
+                    Label("Transition", systemImage: "arrow.left.arrow.right")
+                        .font(.subheadline)
                 }
                 toolButton("Split", "scissors") { store.splitSelectedAtPlayhead() }
                 toolButton("Duplicate", "plus.square.on.square") { store.duplicateSelected() }
@@ -147,6 +159,17 @@ struct TimelinePanel: View {
                                 .foregroundColor(JETheme.textDim),
                              at: CGPoint(x: x + 3, y: 7), anchor: .leading)
             }
+            // Composition markers (cyan diamonds)
+            for marker in store.project.markers {
+                let x = CGFloat(marker * pxPerSecond)
+                var diamond = Path()
+                diamond.move(to: CGPoint(x: x, y: 2))
+                diamond.addLine(to: CGPoint(x: x + 5, y: 8))
+                diamond.addLine(to: CGPoint(x: x, y: 14))
+                diamond.addLine(to: CGPoint(x: x - 5, y: 8))
+                diamond.closeSubpath()
+                context.fill(diamond, with: .color(.cyan))
+            }
             // Beat markers
             for beat in store.project.beats {
                 let x = CGFloat(beat * pxPerSecond)
@@ -187,6 +210,7 @@ struct TimelinePanel: View {
         case .solid: return Color(red: 0.30, green: 0.30, blue: 0.34)
         case .null: return Color(red: 0.42, green: 0.18, blue: 0.18)
         case .image: return Color(red: 0.14, green: 0.45, blue: 0.38)
+        case .shape: return Color(red: 0.55, green: 0.45, blue: 0.12)
         }
     }
 
@@ -205,6 +229,9 @@ struct TimelinePanel: View {
                 }
                 if layer.solo {
                     Text("SOLO").font(.caption2.bold()).foregroundColor(.yellow)
+                }
+                if layer.matteMode != "none" {
+                    Text("MATTE").font(.caption2.bold()).foregroundColor(.cyan)
                 }
                 if layer.speed != 1 {
                     Text(String(format: "%.2gx", layer.speed))

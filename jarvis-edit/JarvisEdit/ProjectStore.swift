@@ -647,6 +647,7 @@ final class ProjectStore: ObservableObject {
                         l.speed = 1
                         l.sourceDuration = l.duration
                         l.muted = true
+                        l.timeRemapKeyframes = []
                         l.name = l.name + " (\(label))"
                     }
                     self.statusMessage = "\(label) baked — clip audio not carried over"
@@ -685,16 +686,182 @@ final class ProjectStore: ObservableObject {
     /// Snap a time to nearby beat / playhead / clip edge.
     func snapped(_ t: Double, excluding layerID: UUID? = nil,
                  threshold: Double = 0.09) -> Double {
-        var candidates = project.beats + [playhead, 0]
+        var candidates = project.beats + project.markers + [playhead, 0]
         for l in project.layers where l.id != layerID {
             candidates.append(l.start)
             candidates.append(l.end)
         }
-        if let best = candidates.min(by: { abs($0 - t) < abs($1 - t) }),
-           abs(best - t) < threshold {
-            return best
+        return SnapLogic.snapped(t, candidates: candidates, threshold: threshold)
+    }
+
+    // MARK: Shape layers
+    func addShapeLayer() {
+        var layer = JELayer(name: "Shape Layer", kind: .shape)
+        layer.start = playhead
+        layer.duration = 2
+        layer.solidColorHex = "#3D7BFF"
+        layer.textColorHex = "#FFFFFF"
+        layer.transform.positionX = Double(project.width) / 2
+        layer.transform.positionY = Double(project.height) / 2
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+    }
+
+    // MARK: Transition presets (12-frame adjustment layer at the playhead,
+    // effects keyframed to peak at the cut — the tutorial recipe)
+    func addTransitionPreset(_ kind: String) {
+        let frames = 12.0
+        let dur = frames / Double(max(1, project.fps))
+        var layer = JELayer(name: "Transition — \(kind)", kind: .adjustment)
+        layer.start = max(0, playhead - dur / 2)
+        layer.duration = dur
+        func peaked(_ type: String, _ peak: Double, _ secondary: Double) -> JEEffect {
+            let effect = JEEffect(type: type, intensity: 0, secondary: secondary)
+            let key = JELayer.effectKey(effect.id, "intensity")
+            layer.keyframes[key] = [
+                JEKeyframe(time: 0, value: 0, easing: .easyEase),
+                JEKeyframe(time: dur / 2, value: peak, easing: .easyEase),
+                JEKeyframe(time: dur, value: 0, easing: .easyEase)
+            ]
+            return effect
         }
-        return t
+        switch kind {
+        case "Wipe":
+            layer.effects = [peaked("directionalBlur", 90, 0),
+                             peaked("zoomBlur", 55, 0),
+                             peaked("ccLens", 55, 520),
+                             peaked("mirrorTile", 420, 0)]
+            // Mirror tile width keyframes would jump; keep it constant-on.
+            layer.effects[3].intensity = 420
+            layer.keyframes[JELayer.effectKey(layer.effects[3].id, "intensity")] = nil
+        case "Distort":
+            layer.effects = [peaked("turbulentDisplace", 90, 10),
+                             peaked("rgbSplit", 34, 0),
+                             peaked("fisheye", 70, 560)]
+        case "Zoom":
+            layer.effects = [peaked("zoomBlur", 85, 0),
+                             peaked("zoomPunch", 55, 0.3)]
+        case "Spin":
+            layer.effects = [peaked("twirl", 260, 520),
+                             peaked("directionalBlur", 55, 90)]
+        case "Flash":
+            layer.effects = [JEEffect(type: "flash", intensity: 95, secondary: dur)]
+        case "Flicker":
+            layer.effects = [JEEffect(type: "strobe", intensity: 18, secondary: 90)]
+        default:
+            layer.effects = [peaked("zoomBlur", 60, 0)]
+        }
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+        statusMessage = "\(kind) transition added at playhead"
+    }
+
+    // MARK: Markers + work area
+    func addMarkerAtPlayhead() {
+        if !project.markers.contains(where: { abs($0 - playhead) < 0.03 }) {
+            project.markers.append(playhead)
+            project.markers.sort()
+            statusMessage = "Marker added"
+        }
+    }
+    func clearMarkers() { project.markers = [] }
+    func setWorkAreaStart() {
+        project.workStart = playhead
+        if let end = project.workEnd, end <= playhead { project.workEnd = nil }
+        statusMessage = "Work area start set"
+    }
+    func setWorkAreaEnd() {
+        project.workEnd = playhead
+        if let start = project.workStart, start >= playhead { project.workStart = nil }
+        statusMessage = "Work area end set"
+    }
+    func clearWorkArea() {
+        project.workStart = nil
+        project.workEnd = nil
+        statusMessage = "Work area cleared (full export)"
+    }
+
+    // MARK: Auto beat detection
+    func detectBeatsFromSong() {
+        guard let audio = project.audio else {
+            statusMessage = "Import a song first"
+            return
+        }
+        let url = mediaURL(audio.fileName)
+        let duration = audio.sourceDuration
+        statusMessage = "Detecting beats…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let buckets = max(400, Int(duration * 50))
+            let peaks = Waveform.peaks(url: url, buckets: buckets)
+            let found = BeatDetection.beats(fromPeaks: peaks, duration: duration)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if found.isEmpty {
+                    self.statusMessage = "No beats detected — tap them or use BPM"
+                } else {
+                    // Offset into timeline time (song trim/start applied).
+                    self.project.beats = found
+                        .map { $0 - audio.trimStart + audio.start }
+                        .filter { $0 >= 0 && $0 <= self.project.duration }
+                    self.statusMessage = "Detected \(self.project.beats.count) beats"
+                }
+            }
+        }
+    }
+
+    // MARK: Animation presets (save/apply effect stacks)
+    struct EffectPreset: Codable, Identifiable {
+        var id: UUID = UUID()
+        var name: String
+        var effects: [JEEffect]
+    }
+    private static var presetsFile: URL {
+        documents.appendingPathComponent("presets.json")
+    }
+    func savedPresets() -> [EffectPreset] {
+        guard let data = try? Data(contentsOf: Self.presetsFile),
+              let presets = try? JSONDecoder().decode([EffectPreset].self, from: data)
+        else { return [] }
+        return presets
+    }
+    func savePreset(name: String) {
+        guard let layer = selectedLayer, !layer.effects.isEmpty else {
+            statusMessage = "Add effects first, then save the preset"
+            return
+        }
+        var presets = savedPresets()
+        presets.append(EffectPreset(name: name, effects: layer.effects))
+        if let data = try? JSONEncoder().encode(presets) {
+            try? data.write(to: Self.presetsFile, options: .atomic)
+            statusMessage = "Preset saved: \(name)"
+        }
+    }
+    func applyPreset(_ preset: EffectPreset) {
+        updateSelected { l in
+            l.effects = preset.effects.map { e in
+                var c = e; c.id = UUID(); return c
+            }
+        }
+        statusMessage = "Preset applied: \(preset.name)"
+    }
+    static var builtinPresets: [EffectPreset] {
+        func fx(_ type: String, _ i: Double, _ s: Double) -> JEEffect {
+            JEEffect(type: type, intensity: i, secondary: s)
+        }
+        return [
+            EffectPreset(name: "Velocity Punch", effects: [
+                fx("zoomPunch", 55, 0.3), fx("directionalBlur", 28, 0),
+                fx("shake", 22, 24)]),
+            EffectPreset(name: "Glow Edit", effects: [
+                fx("deepGlow", 1.0, 40), fx("sharpen", 0.7, 0),
+                fx("vibrance", 0.45, 0)]),
+            EffectPreset(name: "Shake Beat", effects: [
+                fx("shake", 42, 28), fx("rgbSplit", 14, 0),
+                fx("flash", 55, 0.18)]),
+            EffectPreset(name: "Clean Grade", effects: [
+                fx("curves", 32, 0), fx("vibrance", 0.35, 0),
+                fx("sharpen", 0.5, 0), fx("vignette", 0.55, 1.0)]),
+        ]
     }
 
     func newProject() {

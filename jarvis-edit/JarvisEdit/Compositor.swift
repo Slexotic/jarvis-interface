@@ -38,8 +38,18 @@ enum CompositionBuilder {
         }) {
             warnings.append("Solo is on for a Null/Adjustment layer — video layers are hidden")
         }
+        // Track mattes: the layer above a matted layer is consumed as its
+        // matte (not rendered standalone), like the tutorials.
+        var matteSourceID: [UUID: UUID] = [:]
+        var consumedIDs: Set<UUID> = []
+        for i in project.layers.indices
+        where project.layers[i].matteMode != "none" && i > 0 {
+            matteSourceID[project.layers[i].id] = project.layers[i - 1].id
+            consumedIDs.insert(project.layers[i - 1].id)
+        }
         for layer in project.layers.reversed()
-        where layer.enabled && (!anySolo || layer.solo) {
+        where (layer.enabled && (!anySolo || layer.solo))
+            || consumedIDs.contains(layer.id) {
             var snapshot = LayerSnapshot(layer: layer, trackID: kCMPersistentTrackID_Invalid,
                                          preferredTransform: .identity, textImage: nil)
             switch layer.kind {
@@ -99,11 +109,18 @@ enum CompositionBuilder {
                         }
                         let params = AVMutableAudioMixInputParameters(track: aTrack)
                         params.setVolume(Float(layer.volume), at: insertAt)
+                        Self.applyFades(params, start: layer.start,
+                                        duration: effectiveDuration,
+                                        volume: layer.volume,
+                                        fadeIn: layer.audioFadeIn,
+                                        fadeOut: layer.audioFadeOut)
                         audioParams.append(params)
                     } catch { /* clip audio optional */ }
                 }
             case .text:
                 snapshot.textImage = TextRenderer.render(layer: layer, compSize: project.compSize)
+            case .shape:
+                snapshot.textImage = ShapeRenderer.render(layer: layer, compSize: project.compSize)
             case .image:
                 if let fileName = layer.mediaFileName {
                     snapshot.stillImage = CIImage(
@@ -137,6 +154,9 @@ enum CompositionBuilder {
                     if (try? aTrack.insertTimeRange(range, of: srcAudio, at: at)) != nil {
                         let params = AVMutableAudioMixInputParameters(track: aTrack)
                         params.setVolume(Float(audio.volume), at: at)
+                        Self.applyFades(params, start: audio.start, duration: len,
+                                        volume: audio.volume,
+                                        fadeIn: audio.fadeIn, fadeOut: audio.fadeOut)
                         audioParams.append(params)
                     }
                 }
@@ -151,6 +171,18 @@ enum CompositionBuilder {
             breakpoints.insert(min(max(snap.layer.start, 0), totalDuration))
             breakpoints.insert(min(max(snap.layer.end, 0), totalDuration))
         }
+        // Attach matte snapshots to their base layers.
+        let snapshotByID = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.layer.id, $0) })
+        for i in snapshots.indices {
+            if let srcID = matteSourceID[snapshots[i].layer.id],
+               let matte = snapshotByID[srcID] {
+                snapshots[i].matteLayer = matte.layer
+                snapshots[i].matteTrackID = matte.trackID
+                snapshots[i].mattePreferredTransform = matte.preferredTransform
+                snapshots[i].matteTextImage = matte.textImage
+                snapshots[i].matteStillImage = matte.stillImage
+            }
+        }
         let sortedPoints = breakpoints.sorted()
         var instructions: [JEInstruction] = []
         for i in 0..<(sortedPoints.count - 1) {
@@ -158,10 +190,17 @@ enum CompositionBuilder {
             let segEnd = sortedPoints[i + 1]
             guard segEnd - segStart > 0.001 else { continue }
             let mid = (segStart + segEnd) / 2
-            let active = snapshots.filter { $0.layer.isActive(at: mid) }
+            let active = snapshots.filter {
+                $0.layer.isActive(at: mid) && !consumedIDs.contains($0.layer.id)
+            }
             var ids: [NSNumber] = [NSNumber(value: canvasTrackID)]
-            for snap in active where snap.trackID != kCMPersistentTrackID_Invalid {
-                ids.append(NSNumber(value: snap.trackID))
+            for snap in active {
+                if snap.trackID != kCMPersistentTrackID_Invalid {
+                    ids.append(NSNumber(value: snap.trackID))
+                }
+                if snap.matteTrackID != kCMPersistentTrackID_Invalid {
+                    ids.append(NSNumber(value: snap.matteTrackID))
+                }
             }
             instructions.append(JEInstruction(
                 timeRange: CMTimeRange(
@@ -201,6 +240,29 @@ enum CompositionBuilder {
     }
 }
 
+extension CompositionBuilder {
+    static func applyFades(_ params: AVMutableAudioMixInputParameters,
+                           start: Double, duration: Double, volume: Double,
+                           fadeIn: Double, fadeOut: Double) {
+        let vol = Float(min(max(volume, 0), 1))
+        if fadeIn > 0.01 {
+            let d = min(fadeIn, duration)
+            params.setVolumeRamp(fromStartVolume: 0, toEndVolume: vol,
+                                 timeRange: CMTimeRange(
+                                    start: CMTime(seconds: start, preferredTimescale: 600),
+                                    duration: CMTime(seconds: d, preferredTimescale: 600)))
+        }
+        if fadeOut > 0.01 {
+            let d = min(fadeOut, duration)
+            params.setVolumeRamp(fromStartVolume: vol, toEndVolume: 0,
+                                 timeRange: CMTimeRange(
+                                    start: CMTime(seconds: start + duration - d,
+                                                  preferredTimescale: 600),
+                                    duration: CMTime(seconds: d, preferredTimescale: 600)))
+        }
+    }
+}
+
 // MARK: - Instruction
 
 struct LayerSnapshot {
@@ -209,6 +271,12 @@ struct LayerSnapshot {
     var preferredTransform: CGAffineTransform
     var textImage: CGImage?
     var stillImage: CIImage? = nil
+    // Track matte source (layer above), consumed by this layer.
+    var matteLayer: JELayer? = nil
+    var matteTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+    var mattePreferredTransform: CGAffineTransform = .identity
+    var matteTextImage: CGImage? = nil
+    var matteStillImage: CIImage? = nil
 }
 
 final class JEInstruction: NSObject, AVVideoCompositionInstructionProtocol {
@@ -247,6 +315,99 @@ enum TextRenderer {
         let rendered = renderUncached(layer: layer, compSize: compSize)
         if let rendered { cache.setObject(rendered, forKey: key) }
         return rendered
+    }
+
+    /// Per-character text animator (range-selector style presets).
+    /// progress 0...1 across the animation; characters stagger in.
+    static func renderAnimated(layer: JELayer, compSize: CGSize,
+                               progress: Double) -> CGImage? {
+        let step = Int((min(max(progress, 0), 1) * 50).rounded())
+        let key = ["anim", layer.textAnim, "\(step)", layer.text,
+                   "\(layer.fontSize)", layer.textColorHex, layer.fontName,
+                   "\(layer.letterSpacing)", "\(layer.textStrokeWidth)",
+                   "\(Int(compSize.width))x\(Int(compSize.height))"]
+            .joined(separator: "|") as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: compSize, format: format)
+        let p = Double(step) / 50
+        let image = renderer.image { ctx in
+            let color = UIColor(hex: layer.textColorHex) ?? .white
+            let font = font(for: layer)
+            let chars = Array(layer.text)
+            guard !chars.isEmpty else { return }
+            let widths: [CGFloat] = chars.map { ch in
+                (String(ch) as NSString).size(withAttributes: [
+                    .font: font, .kern: layer.letterSpacing]).width
+            }
+            let totalW = widths.reduce(0, +)
+            var x = (compSize.width - totalW) / 2
+            let baseY = compSize.height / 2 - font.lineHeight / 2
+            for (i, ch) in chars.enumerated() {
+                let start = chars.count > 1
+                    ? Double(i) / Double(chars.count) * 0.7 : 0
+                let local = min(max((p - start) / 0.3, 0), 1)
+                let eased = local * local * (3 - 2 * local)
+                var alpha = eased
+                var dy: CGFloat = 0
+                var scale: CGFloat = 1
+                switch layer.textAnim {
+                case "typewriter":
+                    alpha = local > 0 ? 1 : 0
+                case "rise":
+                    dy = CGFloat(1 - eased) * font.pointSize * 0.9
+                case "bounce":
+                    let osc = cos(local * Double.pi * 2.5) * exp(-local * 3)
+                    scale = CGFloat(max(0.05, 1 + 0.55 * osc * (1 - local)))
+                    dy = CGFloat(1 - eased) * font.pointSize * 0.4
+                default:
+                    break
+                }
+                if alpha > 0.003 {
+                    ctx.cgContext.saveGState()
+                    ctx.cgContext.setAlpha(CGFloat(alpha))
+                    let cx = x + widths[i] / 2
+                    let cy = baseY + dy + font.lineHeight / 2
+                    ctx.cgContext.translateBy(x: cx, y: cy)
+                    ctx.cgContext.scaleBy(x: scale, y: scale)
+                    ctx.cgContext.translateBy(x: -cx, y: -cy)
+                    (String(ch) as NSString).draw(
+                        at: CGPoint(x: x, y: baseY + dy),
+                        withAttributes: [
+                            .font: font, .foregroundColor: color,
+                            .strokeColor: UIColor.black.withAlphaComponent(0.55),
+                            .strokeWidth: -max(0, layer.textStrokeWidth),
+                            .kern: layer.letterSpacing])
+                    ctx.cgContext.restoreGState()
+                }
+                x += widths[i]
+            }
+        }
+        if let cg = image.cgImage { cache.setObject(cg, forKey: key) }
+        return image.cgImage
+    }
+
+    static func font(for layer: JELayer) -> UIFont {
+        switch layer.fontName {
+        case "System Bold":
+            return UIFont.systemFont(ofSize: CGFloat(layer.fontSize), weight: .bold)
+        case "System":
+            return UIFont.systemFont(ofSize: CGFloat(layer.fontSize), weight: .regular)
+        case "Rounded Bold":
+            let base = UIFont.systemFont(ofSize: CGFloat(layer.fontSize), weight: .bold)
+            return base.fontDescriptor.withDesign(.rounded)
+                .map { UIFont(descriptor: $0, size: CGFloat(layer.fontSize)) } ?? base
+        case "Serif Bold":
+            let base = UIFont.systemFont(ofSize: CGFloat(layer.fontSize), weight: .bold)
+            return base.fontDescriptor.withDesign(.serif)
+                .map { UIFont(descriptor: $0, size: CGFloat(layer.fontSize)) } ?? base
+        case "Monospaced Bold":
+            return UIFont.monospacedSystemFont(ofSize: CGFloat(layer.fontSize), weight: .bold)
+        default:
+            return UIFont.systemFont(ofSize: CGFloat(layer.fontSize), weight: .heavy)
+        }
     }
 
     private static func renderUncached(layer: JELayer, compSize: CGSize) -> CGImage? {
@@ -309,6 +470,59 @@ enum TextRenderer {
                 text.draw(in: rect, withAttributes: attrs)
             }
         }
+        return image.cgImage
+    }
+}
+
+// MARK: - Shape layer rendering (rect / ellipse / star, fill + stroke)
+
+enum ShapeRenderer {
+    private static let cache = NSCache<NSString, CGImage>()
+    static func render(layer: JELayer, compSize: CGSize) -> CGImage? {
+        let key = [layer.shapeType, layer.solidColorHex, layer.textColorHex,
+                   "\(layer.shapeStrokeWidth)",
+                   "\(Int(compSize.width))x\(Int(compSize.height))"]
+            .joined(separator: "|") as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: compSize, format: format)
+        let image = renderer.image { ctx in
+            let w = compSize.width * 0.62
+            let h = compSize.height * 0.36
+            let rect = CGRect(x: (compSize.width - w) / 2,
+                              y: (compSize.height - h) / 2, width: w, height: h)
+            let path: UIBezierPath
+            switch layer.shapeType {
+            case "ellipse":
+                path = UIBezierPath(ovalIn: rect)
+            case "star":
+                path = UIBezierPath()
+                let cx = rect.midX, cy = rect.midY
+                let outer = min(w, h) / 2
+                let inner = outer * 0.45
+                for i in 0..<10 {
+                    let r = i % 2 == 0 ? outer : inner
+                    let angle = -Double.pi / 2 + Double(i) * Double.pi / 5
+                    let pt = CGPoint(x: cx + CGFloat(cos(angle)) * r,
+                                     y: cy + CGFloat(sin(angle)) * r)
+                    if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                path.close()
+            default:
+                path = UIBezierPath(roundedRect: rect, cornerRadius: 28)
+            }
+            (UIColor(hex: layer.solidColorHex) ?? .white).setFill()
+            path.fill()
+            if layer.shapeStrokeWidth > 0 {
+                path.lineWidth = CGFloat(layer.shapeStrokeWidth)
+                (UIColor(hex: layer.textColorHex) ?? .white).setStroke()
+                path.stroke()
+            }
+            _ = ctx
+        }
+        if let cg = image.cgImage { cache.setObject(cg, forKey: key) }
         return image.cgImage
     }
 }
@@ -394,9 +608,39 @@ final class JECompositor: NSObject, AVVideoCompositing {
             let effects = layer.effects.map { layer.evaluatedEffect($0, atLocalTime: local) }
             if layer.kind == .adjustment {
                 var adjusted = composite
-                for effect in effects where effect.enabled {
+                // Geometric effects first: Shake/Wiggle/Zoom on an adjustment
+                // layer is the classic tutorial move and must move the frame.
+                var geo = GeometricEffects.Contribution()
+                for effect in effects where effect.enabled
+                && GeometricEffects.geometricTypes.contains(effect.type) {
+                    let c = GeometricEffects.contribution(
+                        type: effect.type, intensity: effect.intensity,
+                        secondary: effect.secondary, local: local,
+                        duration: layer.duration)
+                    geo.offsetX += c.offsetX; geo.offsetY += c.offsetY
+                    geo.extraScale *= c.extraScale; geo.rotation += c.rotation
+                    geo.opacity *= c.opacity
+                }
+                if geo.offsetX != 0 || geo.offsetY != 0 || geo.extraScale != 1
+                    || geo.rotation != 0 {
+                    var gt = JETransform()
+                    gt.positionX = compSize.width / 2
+                    gt.positionY = compSize.height / 2
+                    gt.rotation = geo.rotation
+                    adjusted = Self.transformed(
+                        adjusted, transform: gt, compSize: compSize,
+                        extraScale: geo.extraScale,
+                        offset: CGPoint(x: geo.offsetX, y: geo.offsetY))
+                        .cropped(to: compRect)
+                }
+                for effect in effects where effect.enabled
+                && !GeometricEffects.geometricTypes.contains(effect.type) {
                     adjusted = EffectEngine.apply(effect, to: adjusted, localTime: local,
                                                   layerDuration: layer.duration, compSize: compSize)
+                }
+                if geo.opacity < 0.999 {
+                    adjusted = EffectEngine.blend(adjusted, over: composite,
+                                                  mode: "normal", opacity: geo.opacity)
                 }
                 // Adjustment layers honour transform, mask, blend mode and
                 // parenting like every other layer (UI offers all of them).
@@ -438,6 +682,18 @@ final class JECompositor: NSObject, AVVideoCompositing {
                     source = img
                 }
             case .text:
+                if layer.textAnim != "none" {
+                    let animDur = min(layer.duration, 1.2)
+                    let progress = animDur > 0 ? min(1, local / animDur) : 1
+                    if let cg = TextRenderer.renderAnimated(layer: layer,
+                                                            compSize: compSize,
+                                                            progress: progress) {
+                        source = CIImage(cgImage: cg)
+                    }
+                } else if let cg = snapshot.textImage {
+                    source = CIImage(cgImage: cg)
+                }
+            case .shape:
                 if let cg = snapshot.textImage { source = CIImage(cgImage: cg) }
             case .image:
                 source = snapshot.stillImage
@@ -455,28 +711,17 @@ final class JECompositor: NSObject, AVVideoCompositing {
             var shakeOffset = CGPoint.zero
             var fadeOpacity = 1.0
             var spinExtra = 0.0
-            for effect in effects where effect.enabled {
-                switch effect.type {
-                case "shake":
-                    let step = max(1.0, effect.secondary)
-                    let frame = floor(local * step)
-                    shakeOffset.x += effect.intensity * (Self.hash(frame * 12.9898) - 0.5) * 2
-                    shakeOffset.y += effect.intensity * (Self.hash(frame * 78.233) - 0.5) * 2
-                case "zoomPunch":
-                    let decay = max(0.05, effect.secondary)
-                    extraScale *= 1 + (effect.intensity / 100) * exp(-local / decay * 2.2)
-                case "slideIn":
-                    let decay = max(0.05, effect.secondary)
-                    shakeOffset.x -= effect.intensity * exp(-local / decay * 2.2)
-                case "spinIn":
-                    let decay = max(0.05, effect.secondary)
-                    spinExtra += effect.intensity * exp(-local / decay * 2.2)
-                case "fadeInOut":
-                    let fade = max(0.05, effect.intensity)
-                    fadeOpacity *= min(1, local / fade, max(0, (layer.duration - local) / fade))
-                default:
-                    break
-                }
+            for effect in effects where effect.enabled
+            && GeometricEffects.geometricTypes.contains(effect.type) {
+                let c = GeometricEffects.contribution(
+                    type: effect.type, intensity: effect.intensity,
+                    secondary: effect.secondary, local: local,
+                    duration: layer.duration)
+                shakeOffset.x += c.offsetX
+                shakeOffset.y += c.offsetY
+                extraScale *= c.extraScale
+                spinExtra += c.rotation
+                fadeOpacity *= c.opacity
             }
             var effective = tr
             effective.rotation += spinExtra
@@ -492,13 +737,24 @@ final class JECompositor: NSObject, AVVideoCompositing {
 
             // Pixel effects (shake/zoom/fade already applied geometrically)
             for effect in effects where effect.enabled
-            && !["shake", "zoomPunch", "fadeInOut", "slideIn", "spinIn"].contains(effect.type) {
+            && !GeometricEffects.geometricTypes.contains(effect.type) {
                 img = EffectEngine.apply(effect, to: img, localTime: local,
                                          layerDuration: layer.duration, compSize: compSize)
             }
 
             if let mask = layer.mask {
                 img = EffectEngine.masked(img, mask: mask, compSize: compSize)
+            }
+
+            if layer.matteMode != "none", let matteLayer = snapshot.matteLayer {
+                if let matteImage = Self.matteSourceImage(
+                    snapshot: snapshot, matteLayer: matteLayer, time: time,
+                    request: request, compSize: compSize,
+                    allLayers: instruction.allLayers) {
+                    img = Self.applyTrackMatte(img, matte: matteImage,
+                                               mode: layer.matteMode,
+                                               compSize: compSize)
+                }
             }
 
             let opacity = (effective.opacity / 100) * fadeOpacity
@@ -547,20 +803,8 @@ final class JECompositor: NSObject, AVVideoCompositing {
         var p = parent.evaluatedTransform(atLocalTime: parentLocal)
         p = applyParent(p, layer: parent, layers: layers, time: time,
                         compSize: compSize, depth: depth + 1)
-        var out = tr
-        // Child position is treated as an offset from composition centre,
-        // carried by the parent: parent at centre + child at centre = no shift,
-        // moving/scaling/rotating the parent moves the child with it.
-        let dx = (tr.positionX - compSize.width / 2) * p.scaleX / 100
-        let dy = (tr.positionY - compSize.height / 2) * p.scaleY / 100
-        let rad = p.rotation * Double.pi / 180
-        out.positionX = p.positionX + dx * cos(rad) - dy * sin(rad)
-        out.positionY = p.positionY + dx * sin(rad) + dy * cos(rad)
-        out.scaleX = tr.scaleX * p.scaleX / 100
-        out.scaleY = tr.scaleY * p.scaleY / 100
-        out.rotation = tr.rotation + p.rotation
-        out.opacity = tr.opacity * p.opacity / 100
-        return out
+        return tr.parented(by: p, compWidth: compSize.width,
+                           compHeight: compSize.height)
     }
 
     /// Motion-blur approximation: directional blur along the layer's
@@ -577,6 +821,93 @@ final class JECompositor: NSObject, AVVideoCompositing {
         f.setValue(min(60, dist * 0.8), forKey: "inputRadius")
         f.setValue(atan2(-dy, dx), forKey: "inputAngle")
         return (f.outputImage ?? image).cropped(to: CGRect(origin: .zero, size: compSize))
+    }
+
+    /// Render the track-matte source layer's image (consumed, not composited).
+    static func matteSourceImage(snapshot: LayerSnapshot, matteLayer: JELayer,
+                                 time: Double,
+                                 request: AVAsynchronousVideoCompositionRequest,
+                                 compSize: CGSize, allLayers: [JELayer]) -> CIImage? {
+        var source: CIImage?
+        switch matteLayer.kind {
+        case .video:
+            if let buffer = request.sourceFrame(byTrackID: snapshot.matteTrackID) {
+                var img = CIImage(cvPixelBuffer: buffer)
+                if snapshot.mattePreferredTransform != .identity {
+                    img = img.transformed(by: snapshot.mattePreferredTransform)
+                    img = img.transformed(by: CGAffineTransform(
+                        translationX: -img.extent.origin.x,
+                        y: -img.extent.origin.y))
+                }
+                source = img
+            }
+        case .text, .shape:
+            if let cg = snapshot.matteTextImage { source = CIImage(cgImage: cg) }
+        case .image:
+            source = snapshot.matteStillImage
+        case .solid:
+            let c = CIColor(color: UIColor(hex: matteLayer.solidColorHex) ?? .white)
+            source = CIImage(color: c).cropped(
+                to: CGRect(origin: .zero, size: compSize))
+        case .adjustment, .null:
+            source = nil
+        }
+        guard let img = source else { return nil }
+        let local = min(max(time - matteLayer.start, 0), matteLayer.duration)
+        var tr = matteLayer.evaluatedTransform(atLocalTime: local)
+        tr = applyParent(tr, layer: matteLayer, layers: allLayers,
+                         time: time, compSize: compSize)
+        return transformed(img, transform: tr, compSize: compSize,
+                           extraScale: 1, offset: .zero,
+                           aspectFit: matteLayer.kind == .image)
+    }
+
+    static func applyTrackMatte(_ image: CIImage, matte: CIImage,
+                                mode: String, compSize: CGSize) -> CIImage {
+        let compRect = CGRect(origin: .zero, size: compSize)
+        let clear = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0))
+            .cropped(to: compRect)
+        func filtered(_ name: String, _ img: CIImage,
+                      _ params: [String: Any]) -> CIImage {
+            guard let f = CIFilter(name: name) else { return img }
+            f.setValue(img, forKey: kCIInputImageKey)
+            for (k, v) in params { f.setValue(v, forKey: k) }
+            return f.outputImage ?? img
+        }
+        switch mode {
+        case "alpha", "alphaInvert":
+            var mask = matte
+            if mode == "alphaInvert" {
+                mask = filtered("CIColorMatrix", mask, [
+                    "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+                ])
+            }
+            guard let f = CIFilter(name: "CIBlendWithAlphaMask", parameters: [
+                kCIInputImageKey: image,
+                kCIInputBackgroundImageKey: clear,
+                kCIInputMaskImageKey: mask
+            ]), let out = f.outputImage else { return image }
+            return out.cropped(to: compRect)
+        case "luma", "lumaInvert":
+            var mask = filtered("CIColorControls", matte,
+                                ["inputBrightness": 0, "inputContrast": 1,
+                                 "inputSaturation": 0])
+            if mode == "lumaInvert" {
+                mask = filtered("CIColorInvert", mask, [:])
+            }
+            guard let f = CIFilter(name: "CIBlendWithMask", parameters: [
+                kCIInputImageKey: image,
+                kCIInputBackgroundImageKey: clear,
+                kCIInputMaskImageKey: mask.cropped(to: compRect)
+            ]), let out = f.outputImage else { return image }
+            return out.cropped(to: compRect)
+        default:
+            return image
+        }
     }
 
     static func hash(_ v: Double) -> Double {

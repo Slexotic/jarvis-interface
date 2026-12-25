@@ -17,6 +17,7 @@ if [ -f jarvis-edit/AE-unsigned.ipa ]; then
   cp /tmp/ae-home.png /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-sim.log /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-tests.log /tmp/ae-bundle/ 2>/dev/null || true
+  cp /tmp/ae-selftest.log /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-build.log /tmp/ae-bundle/ 2>/dev/null || true
   (cd /tmp/ae-bundle && zip -r "$OLDPWD/jarvis-pop/JarvisPop-unsigned.ipa" .)
   ls -lh jarvis-pop/JarvisPop-unsigned.ipa

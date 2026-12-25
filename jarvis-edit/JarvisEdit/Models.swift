@@ -6,7 +6,7 @@ import CoreGraphics
 // from desktop compositing tutorials so those workflows map onto the phone.
 
 enum LayerKind: String, Codable, CaseIterable {
-    case video, text, adjustment, solid, null, image
+    case video, text, adjustment, solid, null, image, shape
     var label: String {
         switch self {
         case .video: return "Video"
@@ -15,6 +15,7 @@ enum LayerKind: String, Codable, CaseIterable {
         case .solid: return "Solid"
         case .null: return "Null Object"
         case .image: return "Image"
+        case .shape: return "Shape Layer"
         }
     }
     var icon: String {
@@ -25,6 +26,7 @@ enum LayerKind: String, Codable, CaseIterable {
         case .solid: return "square.fill"
         case .null: return "square.dashed"
         case .image: return "photo"
+        case .shape: return "star"
         }
     }
 }
@@ -211,6 +213,18 @@ struct JELayer: Codable, Identifiable, Equatable {
     var textShadow: Bool = true
     var muted: Bool = false
     var volume: Double = 1.0
+    // Track matte: use the layer above as alpha/luma matte (tutorial staple).
+    var matteMode: String = "none"      // none|alpha|alphaInvert|luma|lumaInvert
+    // Per-character text animator preset.
+    var textAnim: String = "none"       // none|typewriter|rise|fade|bounce
+    // loopOut expression preset for keyframe tracks.
+    var loopMode: String = "none"       // none|cycle|pingpong
+    var audioFadeIn: Double = 0         // clip audio fade seconds
+    var audioFadeOut: Double = 0
+    var shapeType: String = "rect"      // rect|ellipse|star (shape layers)
+    var shapeStrokeWidth: Double = 8
+    // Freeform time-remap keyframes: time = layer-local, value = source sec.
+    var timeRemapKeyframes: [JEKeyframe] = []
 
     var end: Double { start + duration }
 
@@ -228,6 +242,18 @@ struct JELayer: Codable, Identifiable, Equatable {
         }
         let sorted = zip(kfs, kfs.dropFirst()).allSatisfy { $0.time <= $1.time }
             ? kfs : kfs.sorted { $0.time < $1.time }
+        var t = t
+        // loopOut("cycle"/"pingpong") expression preset.
+        if loopMode != "none", sorted.count >= 2, t > sorted[sorted.count - 1].time {
+            let first = sorted[0].time, last = sorted[sorted.count - 1].time
+            let span = last - first
+            if span > 0.001 {
+                let rel = (t - first).truncatingRemainder(dividingBy: loopMode == "pingpong" ? span * 2 : span)
+                t = loopMode == "pingpong"
+                    ? first + (rel <= span ? rel : span * 2 - rel)
+                    : first + rel
+            }
+        }
         if t <= sorted[0].time { return sorted[0].value }
         if t >= sorted[sorted.count - 1].time { return sorted[sorted.count - 1].value }
         for i in 0..<(sorted.count - 1) {
@@ -271,6 +297,8 @@ struct JEAudio: Codable, Equatable {
     var start: Double = 0
     var trimStart: Double = 0
     var volume: Double = 1.0
+    var fadeIn: Double = 0
+    var fadeOut: Double = 0
 }
 
 struct JEProject: Codable, Equatable {
@@ -281,6 +309,9 @@ struct JEProject: Codable, Equatable {
     var layers: [JELayer] = []          // index 0 = front (top of timeline stack)
     var audio: JEAudio? = nil
     var beats: [Double] = []
+    var markers: [Double] = []          // composition markers (M key in AE)
+    var workStart: Double? = nil        // work area / export range
+    var workEnd: Double? = nil
 
     var compSize: CGSize { CGSize(width: width, height: height) }
     var duration: Double {
@@ -387,6 +418,90 @@ enum EffectCatalog {
         EffectSpec(type: "bulge", name: "Bulge / Pinch", category: "Distort",
                    paramName: "Amount %", paramRange: -100...100, paramDefault: 45,
                    secondaryName: "Radius", secondaryRange: 50...900, secondaryDefault: 420),
+        EffectSpec(type: "zoomBlur", name: "Radial Blur (Zoom)", category: "Blur & Sharpen",
+                   paramName: "Amount", paramRange: 0...120, paramDefault: 45,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "bokehBlur", name: "Camera Lens Blur", category: "Blur & Sharpen",
+                   paramName: "Radius", paramRange: 0...60, paramDefault: 18,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "unsharp", name: "Unsharp Mask", category: "Blur & Sharpen",
+                   paramName: "Amount", paramRange: 0...2, paramDefault: 0.7,
+                   secondaryName: "Radius", secondaryRange: 1...40, secondaryDefault: 8),
+        EffectSpec(type: "deepGlow", name: "Deep Glow", category: "Stylize",
+                   paramName: "Glow Intensity", paramRange: 0...2, paramDefault: 0.9,
+                   secondaryName: "Threshold %", secondaryRange: 0...95, secondaryDefault: 45),
+        EffectSpec(type: "blackWhite", name: "Black & White", category: "Color Correction",
+                   paramName: "Amount %", paramRange: 0...100, paramDefault: 100,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "vibrance", name: "Vibrance", category: "Color Correction",
+                   paramName: "Amount", paramRange: -1...1, paramDefault: 0.5,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "exposure", name: "Exposure", category: "Color Correction",
+                   paramName: "Exposure EV", paramRange: -3...3, paramDefault: 0.6,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "temperature", name: "Temperature / Tint", category: "Color Correction",
+                   paramName: "Temperature K", paramRange: 2500...9000, paramDefault: 4500,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "threshold", name: "Threshold", category: "Stylize",
+                   paramName: "Level %", paramRange: 1...99, paramDefault: 50,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "findEdges", name: "Find Edges", category: "Stylize",
+                   paramName: "Intensity", paramRange: 0...10, paramDefault: 3,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "kaleidoscope", name: "Kaleida", category: "Distort",
+                   paramName: "Segments", paramRange: 2...24, paramDefault: 8,
+                   secondaryName: "Angle °", secondaryRange: -180...180, secondaryDefault: 0),
+        EffectSpec(type: "mirrorTile", name: "Motion Tile (Mirror Edges)", category: "Distort",
+                   paramName: "Tile Width", paramRange: 60...1080, paramDefault: 420,
+                   secondaryName: "Angle °", secondaryRange: -180...180, secondaryDefault: 0),
+        EffectSpec(type: "ccLens", name: "CC Lens", category: "Distort",
+                   paramName: "Convergence %", paramRange: -100...100, paramDefault: 45,
+                   secondaryName: "Radius", secondaryRange: 80...1000, secondaryDefault: 520),
+        EffectSpec(type: "fisheye", name: "Warp Fisheye", category: "Distort",
+                   paramName: "Bend %", paramRange: -100...100, paramDefault: 55,
+                   secondaryName: "Radius", secondaryRange: 80...1000, secondaryDefault: 560),
+        EffectSpec(type: "turbulentDisplace", name: "Turbulent Displace", category: "Distort",
+                   paramName: "Amount px", paramRange: 0...160, paramDefault: 55,
+                   secondaryName: "Size", secondaryRange: 1...40, secondaryDefault: 10),
+        EffectSpec(type: "waveWarp", name: "Wave Warp", category: "Distort",
+                   paramName: "Wave Height px", paramRange: 0...120, paramDefault: 36,
+                   secondaryName: "Wave Width", secondaryRange: 20...500, secondaryDefault: 160),
+        EffectSpec(type: "tilt3d", name: "3D Tilt (Rotate X/Y)", category: "Distort",
+                   paramName: "Rotate Y °", paramRange: -60...60, paramDefault: 24,
+                   secondaryName: "Rotate X °", secondaryRange: -60...60, secondaryDefault: 0),
+        EffectSpec(type: "lumaKey", name: "Luma Key", category: "Keying",
+                   paramName: "Threshold %", paramRange: 1...95, paramDefault: 35,
+                   secondaryName: "Softness %", secondaryRange: 1...60, secondaryDefault: 18),
+        EffectSpec(type: "choker", name: "Simple Choker", category: "Keying",
+                   paramName: "Choke px (- shrink)", paramRange: -40...40, paramDefault: -6,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "fill", name: "Fill", category: "Generate",
+                   paramName: "Amount %", paramRange: 0...100, paramDefault: 70,
+                   secondaryName: "Fill Hue °", secondaryRange: 0...360, secondaryDefault: 265),
+        EffectSpec(type: "letterbox", name: "Letterbox Bars", category: "Stylize",
+                   paramName: "Bar Height %", paramRange: 0...35, paramDefault: 11,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "lightLeak", name: "Light Leak", category: "Generate",
+                   paramName: "Intensity %", paramRange: 0...100, paramDefault: 65,
+                   secondaryName: "Hue °", secondaryRange: 0...360, secondaryDefault: 28),
+        EffectSpec(type: "oldFilm", name: "Old Film", category: "Stylize",
+                   paramName: "Amount %", paramRange: 0...100, paramDefault: 70,
+                   secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "dip", name: "Dip to Black / White", category: "Transition",
+                   paramName: "Dip sec", paramRange: 0.05...2, paramDefault: 0.35,
+                   secondaryName: "0=Black 1=White", secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "whipPan", name: "Whip Pan Blur (on layer start)", category: "Transition",
+                   paramName: "Blur px", paramRange: 0...160, paramDefault: 70,
+                   secondaryName: "Decay sec", secondaryRange: 0.05...1.5, secondaryDefault: 0.3),
+        EffectSpec(type: "strobe", name: "Strobe / Flicker", category: "Transition",
+                   paramName: "Rate Hz", paramRange: 1...30, paramDefault: 10,
+                   secondaryName: "Depth %", secondaryRange: 0...100, secondaryDefault: 85),
+        EffectSpec(type: "wiggle", name: "Wiggle (expression)", category: "Distort",
+                   paramName: "Amount px", paramRange: 0...160, paramDefault: 28,
+                   secondaryName: "Frequency Hz", secondaryRange: 0.2...12, secondaryDefault: 2.5),
+        EffectSpec(type: "bounce", name: "Scale Bounce (on layer start)", category: "Transition",
+                   paramName: "Bounce %", paramRange: 0...120, paramDefault: 45,
+                   secondaryName: "Decay sec", secondaryRange: 0.1...2, secondaryDefault: 0.6),
     ]
     static func spec(_ type: String) -> EffectSpec? { all.first { $0.type == type } }
     static var categories: [String] {
@@ -395,11 +510,16 @@ enum EffectCatalog {
         return seen
     }
     static let blendModes = ["normal", "multiply", "screen", "overlay", "softLight",
-                             "hardLight", "lighten", "darken", "difference", "add", "subtract"]
+                             "hardLight", "lighten", "darken", "difference", "add", "subtract",
+                             "colorDodge", "colorBurn", "exclusion", "divide",
+                             "hue", "saturation", "color", "luminosity"]
     static func blendModeLabel(_ mode: String) -> String {
         switch mode {
         case "softLight": return "Soft Light"
         case "hardLight": return "Hard Light"
+        case "colorDodge": return "Color Dodge"
+        case "colorBurn": return "Color Burn"
+        case "add": return "Add (Linear Dodge)"
         default: return mode.capitalized
         }
     }
@@ -421,6 +541,168 @@ enum TimeRemapCurve {
         case "freeze": return 0
         default: return p
         }
+    }
+}
+
+/// Freeform time remapping: keyframes map layer-local time -> source time.
+enum TimeRemapMapping {
+    static func sourceTime(keyframes: [JEKeyframe], local: Double,
+                           fallback: Double) -> Double {
+        guard !keyframes.isEmpty else { return fallback }
+        let sorted = keyframes.sorted { $0.time < $1.time }
+        if local <= sorted[0].time { return sorted[0].value }
+        if local >= sorted[sorted.count - 1].time {
+            return sorted[sorted.count - 1].value
+        }
+        for i in 0..<(sorted.count - 1) {
+            let a = sorted[i], b = sorted[i + 1]
+            if local >= a.time && local <= b.time {
+                let span = max(b.time - a.time, 0.0001)
+                let p = a.easing.apply((local - a.time) / span)
+                return a.value + (b.value - a.value) * p
+            }
+        }
+        return fallback
+    }
+    /// Instantaneous playback speed (source sec per comp sec) at local time.
+    static func speed(keyframes: [JEKeyframe], local: Double) -> Double {
+        let e = 0.01
+        let a = sourceTime(keyframes: keyframes, local: max(0, local - e), fallback: 0)
+        let b = sourceTime(keyframes: keyframes, local: local + e, fallback: 0)
+        return (b - a) / (2 * e)
+    }
+}
+
+/// Geometric (transform-space) effect contributions, pure and unit-tested.
+/// Shake is S_Shake-style: smooth seeded noise (not white jitter) driving
+/// position, rotation and zoom together.
+enum GeometricEffects {
+    struct Contribution: Equatable {
+        var offsetX = 0.0
+        var offsetY = 0.0
+        var extraScale = 1.0
+        var rotation = 0.0
+        var opacity = 1.0
+    }
+    static func hash(_ v: Double) -> Double {
+        let s = sin(v) * 43758.5453
+        return s - floor(s)
+    }
+    /// Smooth 1D value noise in -1...1.
+    static func noise(_ x: Double, seed: Double) -> Double {
+        let i = floor(x)
+        let f = x - i
+        let u = f * f * (3 - 2 * f)
+        let a = hash(i * 127.1 + seed * 311.7)
+        let b = hash((i + 1) * 127.1 + seed * 311.7)
+        return (a + (b - a) * u) * 2 - 1
+    }
+    static func contribution(type: String, intensity: Double, secondary: Double,
+                             local: Double, duration: Double) -> Contribution {
+        var c = Contribution()
+        switch type {
+        case "shake":
+            let freq = max(1, secondary)
+            let t = local * freq
+            c.offsetX = intensity * noise(t, seed: 1)
+            c.offsetY = intensity * noise(t, seed: 2)
+            c.rotation = intensity * 0.045 * noise(t, seed: 3)
+            c.extraScale = 1 + abs(intensity) * 0.0009 * noise(t, seed: 4)
+        case "wiggle":
+            let freq = max(0.1, secondary)
+            let t = local * freq
+            c.offsetX = intensity * noise(t, seed: 11)
+            c.offsetY = intensity * noise(t, seed: 12)
+            c.rotation = intensity * 0.03 * noise(t, seed: 13)
+        case "zoomPunch":
+            let decay = max(0.05, secondary)
+            c.extraScale = 1 + (intensity / 100) * exp(-local / decay * 2.2)
+        case "slideIn":
+            let decay = max(0.05, secondary)
+            c.offsetX = -intensity * exp(-local / decay * 2.2)
+        case "spinIn":
+            let decay = max(0.05, secondary)
+            c.rotation = intensity * exp(-local / decay * 2.2)
+        case "fadeInOut":
+            let fade = max(0.05, intensity)
+            c.opacity = min(1, local / fade, max(0, (duration - local) / fade))
+        case "bounce":
+            let decay = max(0.1, secondary)
+            let osc = cos(local / decay * Double.pi * 3) * exp(-local / decay * 2)
+            c.extraScale = max(0.05, 1 + (intensity / 100) * osc)
+        default:
+            break
+        }
+        return c
+    }
+    static let geometricTypes: Set<String> = ["shake", "wiggle", "zoomPunch",
+                                              "slideIn", "spinIn", "fadeInOut", "bounce"]
+}
+
+/// Auto beat/onset detection from waveform peaks (pure, unit-tested).
+enum BeatDetection {
+    static func beats(fromPeaks peaks: [Float], duration: Double,
+                      minInterval: Double = 0.24) -> [Double] {
+        guard peaks.count > 8, duration > 0.5 else { return [] }
+        let bucketDur = duration / Double(peaks.count)
+        // Onset strength = positive energy flux vs local average.
+        var flux = [Double](repeating: 0, count: peaks.count)
+        for i in 1..<peaks.count {
+            flux[i] = max(0, Double(peaks[i]) - Double(peaks[i - 1]))
+        }
+        let sortedFlux = flux.sorted()
+        let median = sortedFlux[sortedFlux.count / 2]
+        let p90 = sortedFlux[min(sortedFlux.count - 1, Int(Double(sortedFlux.count) * 0.9))]
+        let threshold = median + (p90 - median) * 0.45
+        var beats: [Double] = []
+        var lastBeat = -minInterval
+        for i in 2..<(peaks.count - 2) {
+            let t = Double(i) * bucketDur
+            guard flux[i] > threshold,
+                  flux[i] >= flux[i - 1], flux[i] >= flux[i + 1],
+                  t - lastBeat >= minInterval else { continue }
+            beats.append(t)
+            lastBeat = t
+        }
+        return beats
+    }
+}
+
+/// Snap-to-candidate logic (pure, unit-tested).
+enum SnapLogic {
+    static func snapped(_ t: Double, candidates: [Double], threshold: Double) -> Double {
+        guard let best = candidates.min(by: { abs($0 - t) < abs($1 - t) }),
+              abs(best - t) < threshold else { return t }
+        return best
+    }
+}
+
+/// Safe export file name from a project name (pure, unit-tested).
+enum ExportNaming {
+    static func safeFileName(_ name: String) -> String {
+        let bad = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = name.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let capped = String(cleaned.prefix(60))
+        return capped.isEmpty ? "Untitled Edit" : capped
+    }
+}
+
+extension JETransform {
+    /// Parenting math (pure): child offset from comp centre is carried by
+    /// the parent's position/scale/rotation; opacity multiplies.
+    func parented(by p: JETransform, compWidth: Double, compHeight: Double) -> JETransform {
+        var out = self
+        let dx = (positionX - compWidth / 2) * p.scaleX / 100
+        let dy = (positionY - compHeight / 2) * p.scaleY / 100
+        let rad = p.rotation * Double.pi / 180
+        out.positionX = p.positionX + dx * cos(rad) - dy * sin(rad)
+        out.positionY = p.positionY + dx * sin(rad) + dy * cos(rad)
+        out.scaleX = scaleX * p.scaleX / 100
+        out.scaleY = scaleY * p.scaleY / 100
+        out.rotation = rotation + p.rotation
+        out.opacity = opacity * p.opacity / 100
+        return out
     }
 }
 
@@ -458,6 +740,20 @@ extension JELayer {
         sourceDuration = min(max(finite(sourceDuration, 0), 0), 86400)
         fontSize = min(max(finite(fontSize, 120), 8), 1000)
         volume = min(max(finite(volume, 1), 0), 1)
+        audioFadeIn = min(max(finite(audioFadeIn, 0), 0), 30)
+        audioFadeOut = min(max(finite(audioFadeOut, 0), 0), 30)
+        shapeStrokeWidth = min(max(finite(shapeStrokeWidth, 8), 0), 200)
+        if !["none", "alpha", "alphaInvert", "luma", "lumaInvert"].contains(matteMode) {
+            matteMode = "none"
+        }
+        if !["none", "typewriter", "rise", "fade", "bounce"].contains(textAnim) {
+            textAnim = "none"
+        }
+        if !["none", "cycle", "pingpong"].contains(loopMode) { loopMode = "none" }
+        if !["rect", "ellipse", "star"].contains(shapeType) { shapeType = "rect" }
+        timeRemapKeyframes = timeRemapKeyframes
+            .filter { $0.time.isFinite && $0.value.isFinite }
+            .sorted { $0.time < $1.time }
         transform.opacity = min(max(finite(transform.opacity, 100), 0), 100)
         for key in keyframes.keys {
             keyframes[key] = keyframes[key]?.filter { $0.time.isFinite && $0.value.isFinite }
@@ -472,11 +768,17 @@ extension JEProject {
         height = min(max(height, 16), 4096)
         fps = [24, 30, 60].contains(fps) ? fps : 30
         beats = beats.filter { $0.isFinite && $0 >= 0 }.sorted()
+        markers = markers.filter { $0.isFinite && $0 >= 0 }.sorted()
+        if let s = workStart, let e = workEnd, !(s.isFinite && e.isFinite && e > s) {
+            workStart = nil; workEnd = nil
+        }
         for i in layers.indices { layers[i].sanitize() }
         if var a = audio {
             a.trimStart = min(max(a.trimStart.isFinite ? a.trimStart : 0, 0), 86400)
             a.start = min(max(a.start.isFinite ? a.start : 0, 0), 3600)
             a.volume = min(max(a.volume.isFinite ? a.volume : 1, 0), 1)
+            a.fadeIn = min(max(a.fadeIn.isFinite ? a.fadeIn : 0, 0), 30)
+            a.fadeOut = min(max(a.fadeOut.isFinite ? a.fadeOut : 0, 0), 30)
             audio = a
         }
     }
@@ -565,7 +867,9 @@ extension JELayer {
              textColorHex, solidColorHex, start, duration, trimStart, speed,
              transform, keyframes, effects, blendMode, mask, enabled, solo,
              locked, parentID, motionBlur, letterSpacing, fontName,
-             textAlignment, textStrokeWidth, textShadow, muted, volume
+             textAlignment, textStrokeWidth, textShadow, muted, volume,
+             matteMode, textAnim, loopMode, audioFadeIn, audioFadeOut,
+             shapeType, shapeStrokeWidth, timeRemapKeyframes
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -599,12 +903,20 @@ extension JELayer {
         textShadow = try c.decodeIfPresent(Bool.self, forKey: .textShadow) ?? true
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+        matteMode = try c.decodeIfPresent(String.self, forKey: .matteMode) ?? "none"
+        textAnim = try c.decodeIfPresent(String.self, forKey: .textAnim) ?? "none"
+        loopMode = try c.decodeIfPresent(String.self, forKey: .loopMode) ?? "none"
+        audioFadeIn = try c.decodeIfPresent(Double.self, forKey: .audioFadeIn) ?? 0
+        audioFadeOut = try c.decodeIfPresent(Double.self, forKey: .audioFadeOut) ?? 0
+        shapeType = try c.decodeIfPresent(String.self, forKey: .shapeType) ?? "rect"
+        shapeStrokeWidth = try c.decodeIfPresent(Double.self, forKey: .shapeStrokeWidth) ?? 8
+        timeRemapKeyframes = try c.decodeIfPresent([JEKeyframe].self, forKey: .timeRemapKeyframes) ?? []
     }
 }
 
 extension JEAudio {
     private enum CodingKeys: String, CodingKey {
-        case fileName, name, sourceDuration, start, trimStart, volume
+        case fileName, name, sourceDuration, start, trimStart, volume, fadeIn, fadeOut
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -614,12 +926,14 @@ extension JEAudio {
         start = try c.decodeIfPresent(Double.self, forKey: .start) ?? 0
         trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart) ?? 0
         volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+        fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
+        fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
     }
 }
 
 extension JEProject {
     private enum CodingKeys: String, CodingKey {
-        case name, width, height, fps, layers, audio, beats
+        case name, width, height, fps, layers, audio, beats, markers, workStart, workEnd
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -630,5 +944,8 @@ extension JEProject {
         layers = try c.decodeIfPresent([JELayer].self, forKey: .layers) ?? []
         audio = try c.decodeIfPresent(JEAudio.self, forKey: .audio)
         beats = try c.decodeIfPresent([Double].self, forKey: .beats) ?? []
+        markers = try c.decodeIfPresent([Double].self, forKey: .markers) ?? []
+        workStart = try c.decodeIfPresent(Double.self, forKey: .workStart)
+        workEnd = try c.decodeIfPresent(Double.self, forKey: .workEnd)
     }
 }

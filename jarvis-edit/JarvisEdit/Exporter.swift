@@ -36,9 +36,7 @@ final class Exporter: ObservableObject {
             message = "Export not available for this project"
             return
         }
-        let safeName = String(project.name
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-").prefix(60))
+        let safeName = ExportNaming.safeFileName(project.name)
         let out = ProjectStore.exportsDir
             .appendingPathComponent("\(safeName)-\(Int(Date().timeIntervalSince1970)).mp4")
         try? FileManager.default.removeItem(at: out)
@@ -47,8 +45,13 @@ final class Exporter: ObservableObject {
         session.videoComposition = built.videoComposition
         session.audioMix = built.audioMix
         session.shouldOptimizeForNetworkUse = true
-        session.timeRange = CMTimeRange(start: .zero,
-                                        duration: CMTime(seconds: built.duration, preferredTimescale: 600))
+        // Work area: export only the marked range when set.
+        let rangeStart = min(max(project.workStart ?? 0, 0), built.duration)
+        let rangeEnd = min(max(project.workEnd ?? built.duration, rangeStart + 0.05),
+                           built.duration)
+        session.timeRange = CMTimeRange(
+            start: CMTime(seconds: rangeStart, preferredTimescale: 600),
+            duration: CMTime(seconds: rangeEnd - rangeStart, preferredTimescale: 600))
         self.session = session
         isExporting = true
         progress = 0

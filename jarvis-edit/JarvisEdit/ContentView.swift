@@ -298,6 +298,12 @@ struct ContentView: View {
                     Label("Beat", systemImage: "metronome")
                         .font(.caption.bold())
                 }
+                Button { store.addMarkerAtPlayhead() } label: {
+                    Image(systemName: "diamond.fill")
+                        .foregroundColor(.cyan)
+                        .font(.caption)
+                }
+                .accessibilityLabel("Add Marker")
                 Button { loopPlayback.toggle() } label: {
                     Image(systemName: "repeat")
                         .foregroundColor(loopPlayback ? JETheme.accent : JETheme.textDim)

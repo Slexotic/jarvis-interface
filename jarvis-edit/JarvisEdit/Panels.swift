@@ -48,6 +48,7 @@ struct TransformPanel: View {
                     layerSwitches(layer)
                     if layer.kind == .text { textControls(layer) }
                     if layer.kind == .solid { solidControls(layer) }
+                    if layer.kind == .shape { shapeControls(layer) }
                     if layer.kind == .video { clipControls(layer) }
                     Divider().background(Color.white.opacity(0.15))
                     Text("Transform").font(.headline)
@@ -147,11 +148,53 @@ struct TransformPanel: View {
                 }
                 .pickerStyle(.menu)
             }
+            HStack {
+                Text("loopOut").foregroundColor(JETheme.textDim)
+                Spacer()
+                Picker("loopOut", selection: Binding(
+                    get: { layer.loopMode },
+                    set: { v in store.updateSelected { $0.loopMode = v } })) {
+                    Text("Off").tag("none")
+                    Text("Cycle").tag("cycle")
+                    Text("Ping-Pong").tag("pingpong")
+                }
+                .pickerStyle(.menu)
+            }
         }
         .padding(10)
         .background(JETheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(JETheme.border, lineWidth: 1))
+    }
+
+    private func shapeControls(_ layer: JELayer) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Shape", selection: Binding(
+                get: { layer.shapeType },
+                set: { v in store.updateSelected { $0.shapeType = v } })) {
+                Text("Rectangle").tag("rect")
+                Text("Ellipse").tag("ellipse")
+                Text("Star").tag("star")
+            }
+            .pickerStyle(.segmented)
+            ColorPicker("Fill Color", selection: Binding(
+                get: { Color(hex: layer.solidColorHex) },
+                set: { c in store.updateSelected { $0.solidColorHex = c.hexString } }),
+                        supportsOpacity: false)
+            ColorPicker("Stroke Color", selection: Binding(
+                get: { Color(hex: layer.textColorHex) },
+                set: { c in store.updateSelected { $0.textColorHex = c.hexString } }),
+                        supportsOpacity: false)
+            HStack {
+                Text("Stroke width").foregroundColor(JETheme.textDim)
+                Slider(value: Binding(
+                    get: { layer.shapeStrokeWidth },
+                    set: { v in store.updateSelected { $0.shapeStrokeWidth = v } }),
+                       in: 0...60)
+                    .tint(JETheme.accent)
+                Text("\(Int(layer.shapeStrokeWidth))").font(.caption.monospacedDigit())
+            }
+        }
     }
 
     private func textControls(_ layer: JELayer) -> some View {
@@ -214,6 +257,20 @@ struct TransformPanel: View {
                 Text("Right").tag("right")
             }
             .pickerStyle(.segmented)
+            HStack {
+                Text("Text Animator").foregroundColor(JETheme.textDim)
+                Spacer()
+                Picker("Text Animator", selection: Binding(
+                    get: { layer.textAnim },
+                    set: { v in store.updateSelected { $0.textAnim = v } })) {
+                    Text("None").tag("none")
+                    Text("Typewriter").tag("typewriter")
+                    Text("Rise per Character").tag("rise")
+                    Text("Fade per Character").tag("fade")
+                    Text("Bounce per Character").tag("bounce")
+                }
+                .pickerStyle(.menu)
+            }
             ColorPicker("Text Color", selection: Binding(
                 get: { Color(hex: layer.textColorHex) },
                 set: { c in store.updateSelected { $0.textColorHex = c.hexString } }),
@@ -301,6 +358,76 @@ struct TransformPanel: View {
                     set: { v in store.updateSelected { $0.volume = v } }),
                        in: 0...1)
                     .tint(JETheme.accent)
+            }
+            HStack {
+                Text("Audio fade in").foregroundColor(JETheme.textDim)
+                Slider(value: Binding(
+                    get: { layer.audioFadeIn },
+                    set: { v in store.updateSelected { $0.audioFadeIn = v } }),
+                       in: 0...3)
+                    .tint(JETheme.accent)
+                Text(String(format: "%.1fs", layer.audioFadeIn))
+                    .font(.caption.monospacedDigit())
+            }
+            HStack {
+                Text("Audio fade out").foregroundColor(JETheme.textDim)
+                Slider(value: Binding(
+                    get: { layer.audioFadeOut },
+                    set: { v in store.updateSelected { $0.audioFadeOut = v } }),
+                       in: 0...3)
+                    .tint(JETheme.accent)
+                Text(String(format: "%.1fs", layer.audioFadeOut))
+                    .font(.caption.monospacedDigit())
+            }
+            Divider().background(Color.white.opacity(0.12))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Time Remapping — velocity keyframes (bake)")
+                    .font(.caption).foregroundColor(JETheme.textDim)
+                Text("Add keyframes mapping clip time to source time, shape them, then bake. Speed between keyframes is your velocity ramp.")
+                    .font(.caption2).foregroundColor(JETheme.textDim)
+                HStack(spacing: 8) {
+                    Button("Add Keyframe at Playhead") {
+                        let local = min(max(store.playhead - layer.start, 0), layer.duration)
+                        let src = TimeRemapMapping.sourceTime(
+                            keyframes: layer.timeRemapKeyframes, local: local,
+                            fallback: layer.trimStart + local * layer.speed)
+                        store.updateSelected { l in
+                            l.timeRemapKeyframes.removeAll { abs($0.time - local) < 0.02 }
+                            l.timeRemapKeyframes.append(
+                                JEKeyframe(time: local, value: src, easing: .easyEase))
+                            l.timeRemapKeyframes.sort { $0.time < $1.time }
+                        }
+                    }
+                    Button("Bake Time Remap") {
+                        store.bakeSelected(mode: .custom, label: "Time Remap")
+                    }
+                    .disabled(store.isBaking || layer.locked
+                              || layer.timeRemapKeyframes.count < 2)
+                }
+                .buttonStyle(.bordered)
+                .font(.caption)
+                ForEach(layer.timeRemapKeyframes) { kf in
+                    HStack {
+                        Text(String(format: "◆ %.2fs → source %.2fs (%.0f%% speed)",
+                                    kf.time, kf.value,
+                                    TimeRemapMapping.speed(
+                                        keyframes: layer.timeRemapKeyframes,
+                                        local: kf.time) * 100))
+                            .font(.caption2.monospacedDigit())
+                        Spacer()
+                        Button(role: .destructive) {
+                            store.updateSelected { l in
+                                l.timeRemapKeyframes.removeAll { $0.id == kf.id }
+                            }
+                        } label: { Image(systemName: "trash").font(.caption2) }
+                    }
+                }
+                if layer.timeRemapKeyframes.count >= 2 {
+                    Button("Clear time-remap keyframes", role: .destructive) {
+                        store.updateSelected { $0.timeRemapKeyframes = [] }
+                    }
+                    .font(.caption)
+                }
             }
         }
     }
@@ -435,6 +562,7 @@ struct GraphEditorSheet: View {
     let property: TransformProperty
     @Environment(\.dismiss) private var dismiss
     @State private var segment: Int = 0
+    @State private var graphMode: String = "easing"  // easing|value|speed
 
     var body: some View {
         NavigationStack {
@@ -451,9 +579,19 @@ struct GraphEditorSheet: View {
                     }
                     .pickerStyle(.menu)
 
+                    Picker("Graph", selection: $graphMode) {
+                        Text("Easing").tag("easing")
+                        Text("Value Graph").tag("value")
+                        Text("Speed Graph").tag("speed")
+                    }
+                    .pickerStyle(.segmented)
                     let idx = min(segment, sorted.count - 2)
                     let kf = sorted[idx]
-                    curveCanvas(kf: kf)
+                    if graphMode == "easing" {
+                        curveCanvas(kf: kf)
+                    } else {
+                        valueSpeedCanvas(sorted: sorted, speed: graphMode == "speed")
+                    }
                     ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         presetButton("Linear", .linear, kf: kf)
@@ -483,6 +621,78 @@ struct GraphEditorSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// Value graph (property over time) and speed graph (rate of change),
+    /// the two views tutorials use after F9 Easy Ease.
+    private func valueSpeedCanvas(sorted: [JEKeyframe], speed: Bool) -> some View {
+        let size = CGSize(width: 300, height: 210)
+        return Canvas { context, _ in
+            context.fill(Path(CGRect(origin: .zero, size: size)),
+                         with: .color(JETheme.panel))
+            guard let layer = store.selectedLayer,
+                  let first = sorted.first, let last = sorted.last,
+                  last.time > first.time else { return }
+            let span = last.time - first.time
+            func x(_ t: Double) -> CGFloat {
+                CGFloat((t - first.time) / span) * (size.width - 24) + 12
+            }
+            if speed {
+                // Derivative sampled across the range, bars + line.
+                var speeds: [(Double, Double)] = []
+                let steps = 60
+                for i in 0...steps {
+                    let t = first.time + span * Double(i) / Double(steps)
+                    let e = span / Double(steps) / 2
+                    let a = layer.value(property, atLocalTime: max(first.time, t - e))
+                    let b = layer.value(property, atLocalTime: min(last.time, t + e))
+                    speeds.append((t, (b - a) / (2 * e)))
+                }
+                let maxAbs = max(0.001, speeds.map { abs($0.1) }.max() ?? 1)
+                let midY = size.height / 2
+                var zero = Path()
+                zero.move(to: CGPoint(x: 8, y: midY))
+                zero.addLine(to: CGPoint(x: size.width - 8, y: midY))
+                context.stroke(zero, with: .color(.white.opacity(0.3)), lineWidth: 1)
+                var line = Path()
+                for (i, sample) in speeds.enumerated() {
+                    let pt = CGPoint(x: x(sample.0),
+                                     y: midY - CGFloat(sample.1 / maxAbs) * (size.height / 2 - 16))
+                    if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+                }
+                context.stroke(line, with: .color(.orange), lineWidth: 2.5)
+                context.draw(Text("Speed (units/sec), peak \(String(format: "%.0f", maxAbs))")
+                                .font(.caption2).foregroundColor(JETheme.textDim),
+                             at: CGPoint(x: 12, y: 12), anchor: .leading)
+            } else {
+                let values = sorted.map { $0.value }
+                let lo = values.min() ?? 0
+                let hi = values.max() ?? 1
+                let range = max(0.001, hi - lo)
+                func y(_ v: Double) -> CGFloat {
+                    size.height - 16 - CGFloat((v - lo) / range) * (size.height - 32)
+                }
+                var line = Path()
+                let steps = 80
+                for i in 0...steps {
+                    let t = first.time + span * Double(i) / Double(steps)
+                    let pt = CGPoint(x: x(t),
+                                     y: y(layer.value(property, atLocalTime: t)))
+                    if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+                }
+                context.stroke(line, with: .color(JETheme.accent), lineWidth: 2.5)
+                for kf in sorted {
+                    let r = CGRect(x: x(kf.time) - 4, y: y(kf.value) - 4,
+                                   width: 8, height: 8)
+                    context.fill(Path(ellipseIn: r), with: .color(.yellow))
+                }
+                context.draw(Text("\(property.label): \(String(format: "%.0f", lo)) to \(String(format: "%.0f", hi))")
+                                .font(.caption2).foregroundColor(JETheme.textDim),
+                             at: CGPoint(x: 12, y: 12), anchor: .leading)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private func presetButton(_ title: String, _ easing: JEEasing, kf: JEKeyframe) -> some View {
@@ -578,6 +788,7 @@ struct EffectControlsPanel: View {
                     HStack {
                         Text("Effects").font(.headline)
                         Spacer()
+                        presetsMenu(layer)
                         addEffectMenu
                     }
                     if layer.effects.isEmpty {
@@ -595,6 +806,33 @@ struct EffectControlsPanel: View {
             .background(JETheme.background)
         } else {
             EmptySelection().background(JETheme.background)
+        }
+    }
+
+    private func presetsMenu(_ layer: JELayer) -> some View {
+        Menu {
+            Section("Built-in Presets") {
+                ForEach(ProjectStore.builtinPresets) { preset in
+                    Button(preset.name) { store.applyPreset(preset) }
+                }
+            }
+            let saved = store.savedPresets()
+            if !saved.isEmpty {
+                Section("My Presets") {
+                    ForEach(saved) { preset in
+                        Button(preset.name) { store.applyPreset(preset) }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                store.savePreset(name: "\(layer.name) Preset")
+            } label: {
+                Label("Save Effects as Preset", systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            Label("Presets", systemImage: "wand.and.stars")
+                .font(.subheadline)
         }
     }
 
@@ -626,6 +864,24 @@ struct EffectControlsPanel: View {
                     }
                 }
                 .pickerStyle(.menu)
+            }
+            HStack {
+                Text("Track Matte").foregroundColor(JETheme.textDim)
+                Spacer()
+                Picker("Track Matte", selection: Binding(
+                    get: { layer.matteMode },
+                    set: { v in store.updateSelected { $0.matteMode = v } })) {
+                    Text("None").tag("none")
+                    Text("Alpha Matte").tag("alpha")
+                    Text("Alpha Inverted").tag("alphaInvert")
+                    Text("Luma Matte").tag("luma")
+                    Text("Luma Inverted").tag("lumaInvert")
+                }
+                .pickerStyle(.menu)
+            }
+            if layer.matteMode != "none" {
+                Text("Uses the layer above this one as the matte; that layer is consumed (hidden) like in AE.")
+                    .font(.caption2).foregroundColor(JETheme.textDim)
             }
             Toggle("Mask", isOn: Binding(
                 get: { layer.mask != nil },
@@ -798,6 +1054,12 @@ struct ProjectPanel: View {
     var onImportVideo: () -> Void
     var onImportFile: () -> Void
     @State private var bpm: String = "120"
+    private var workAreaLabel: String {
+        if let s = store.project.workStart, let e = store.project.workEnd {
+            return String(format: "Export %.1fs – %.1fs", s, e)
+        }
+        return "Export: full composition"
+    }
     @State private var confirmNew = false
 
     var body: some View {
@@ -857,6 +1119,24 @@ struct ProjectPanel: View {
                         Text(String(format: "%.1fs", audio.trimStart))
                             .font(.caption.monospacedDigit())
                     }
+                    HStack {
+                        Text("Fade in")
+                        Slider(value: Binding(
+                            get: { store.project.audio?.fadeIn ?? 0 },
+                            set: { store.project.audio?.fadeIn = $0 }), in: 0...5)
+                            .tint(JETheme.accent)
+                        Text(String(format: "%.1fs", audio.fadeIn))
+                            .font(.caption.monospacedDigit())
+                    }
+                    HStack {
+                        Text("Fade out")
+                        Slider(value: Binding(
+                            get: { store.project.audio?.fadeOut ?? 0 },
+                            set: { store.project.audio?.fadeOut = $0 }), in: 0...5)
+                            .tint(JETheme.accent)
+                        Text(String(format: "%.1fs", audio.fadeOut))
+                            .font(.caption.monospacedDigit())
+                    }
                     Button(role: .destructive) {
                         store.project.audio = nil
                     } label: { Label("Remove song", systemImage: "trash") }
@@ -866,6 +1146,12 @@ struct ProjectPanel: View {
                 }
             }
             Section("Beat Markers") {
+                Button {
+                    store.detectBeatsFromSong()
+                } label: {
+                    Label("Auto-Detect Beats from Song", systemImage: "waveform")
+                }
+                .disabled(store.project.audio == nil)
                 HStack {
                     Text("\(store.project.beats.count) markers")
                     Spacer()
@@ -885,6 +1171,28 @@ struct ProjectPanel: View {
                     }
                     Spacer()
                     Button("Clear", role: .destructive) { store.clearBeats() }
+                }
+            }
+            Section("Markers & Work Area") {
+                HStack {
+                    Text("\(store.project.markers.count) markers")
+                    Spacer()
+                    Button("Add Marker") { store.addMarkerAtPlayhead() }
+                    Button("Clear", role: .destructive) { store.clearMarkers() }
+                }
+                HStack {
+                    Button("Work Start = Playhead") { store.setWorkAreaStart() }
+                    Spacer()
+                    Button("Work End = Playhead") { store.setWorkAreaEnd() }
+                }
+                .font(.caption)
+                HStack {
+                    Text(workAreaLabel).foregroundColor(JETheme.textDim)
+                    Spacer()
+                    Button("Clear Work Area", role: .destructive) {
+                        store.clearWorkArea()
+                    }
+                    .font(.caption)
                 }
             }
             Section("Layers (front first — drag to reorder)") {

@@ -35,19 +35,33 @@ No Adobe code, logos, assets or branding.
 - Undo/redo, effect-parameter stopwatch keyframes, chroma key, still-image
   layers, text stroke/shadow, drag-to-move in the Composition panel, and an
   audio waveform on the song row.
+- Overnight deep-test cycle 1 additions: 28 more effects (Radial/Zoom Blur,
+  Camera Lens Blur, Unsharp Mask, Deep Glow, Black & White, Vibrance,
+  Exposure, Temperature, Threshold, Find Edges, Kaleida, Motion Tile mirror
+  edges, CC Lens, Warp Fisheye, Turbulent Displace, Wave Warp, 3D Tilt,
+  Luma Key, Simple Choker, Fill, Letterbox, Light Leak, Old Film, Dip to
+  Black/White, Whip Pan, Strobe, Wiggle, Scale Bounce); smooth-noise
+  S_Shake-style shake (position+rotation+zoom, works on adjustment layers);
+  19 blend modes; track mattes (alpha/luma/inverted); shape layers;
+  per-character text animators; loopOut cycle/pingpong; freeform time-remap
+  velocity keyframes with bake + speed readout; value/speed graph views;
+  one-tap transition presets (Wipe/Distort/Zoom/Spin/Flash/Flicker);
+  auto beat detection from the song; composition markers; work-area export
+  range; song/clip audio fades; animation presets (built-in + save/apply).
 - Render Queue export: H.264 or HEVC, highest quality, no watermark,
   save to Photos or share/save to Files. Preview and export share the exact
   same custom CoreImage compositor, so what you see is what renders.
 
 ## Known limits (honest list)
 
-- Time remapping is bake-based (Reverse / Ramp In / Ramp Out / Freeze render
-  a new clip; baked clips carry no audio). No freeform time-remap keyframe
-  graph, no optical-flow frame blending.
+- Time remapping is bake-based (Reverse / Ramp In / Ramp Out / Freeze and
+  freeform velocity keyframes render a new clip; baked clips carry no
+  audio). No optical-flow (Twixtor-style) frame blending.
 - No roto brush / AI subject isolation, no pen-tool custom mask paths
-  (rect/ellipse masks with position/expansion/feather), no 3D camera/layers,
-  no expressions, no third-party plugins, no per-character text animators,
-  no pre-compose/nested comps yet (flat layer stack), no track mattes yet.
+  (rect/ellipse masks with position/expansion/feather), no true 3D
+  camera/layers (3D Tilt fake only), no full expression language
+  (wiggle/loopOut presets only), no third-party plugins, no
+  pre-compose/nested comps yet (flat layer stack).
 - Heavy effect stacks at 1080×1920 can make preview choppy on iPhone 12;
   export still renders correctly.
 
@@ -73,7 +87,10 @@ GitHub Actions runner: XcodeGen generates the project from `project.yml`,
 4. Free signing expires in about 7 days, same as iCTRL; refresh in the same
    siboot session.
 
-Status: fifth verification pass (2026-12-24 night). Independent audits +
+Status: overnight deep-test mission (2026-12-24 night), cycle 1. CI gates
+now also include an in-app self-test that renders every effect, blend mode,
+mask, track matte, text animator and shape layer in the simulator and
+fails the build on any no-op. Earlier: fifth verification pass. Independent audits +
 xKiro reviews found and fixed: project-wipe on schema change (tolerant
 decoding + quarantine), all-tracks instruction memory (segmented
 instructions, half-res preview, compositor cancellation), baker hang /

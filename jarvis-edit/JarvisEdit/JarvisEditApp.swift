@@ -9,6 +9,8 @@ struct JarvisEditApp: App {
         // Preview audio must play even with the silent switch on.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
+        // CI gate only: renders every effect/blend/matte and logs results.
+        AESelfTest.runIfRequested()
     }
 
     var body: some Scene {

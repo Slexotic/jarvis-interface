@@ -78,6 +78,16 @@ echo "Built AE-unsigned.ipa"
   ls -lh /tmp/ae-sim.png
   test -s /tmp/ae-sim.png
   xcrun simctl terminate "$UDID" com.exotic.afteredit || true
+  # Every-effect self-test gate: renders the whole catalog in-app.
+  xcrun simctl launch "$UDID" com.exotic.afteredit -aeSelfTest
+  sleep 10
+  CONTAINER=$(xcrun simctl get_app_container "$UDID" com.exotic.afteredit data)
+  echo "app container: $CONTAINER"
+  cp "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log
+  cat /tmp/ae-selftest.log
+  grep -q "ALL SELFTESTS PASSED" /tmp/ae-selftest.log
+  echo "self-test gate passed"
+  xcrun simctl terminate "$UDID" com.exotic.afteredit || true
   # Home-screen screenshot: proves the AE icon renders (not blank/default).
   sleep 3
   xcrun simctl io "$UDID" screenshot /tmp/ae-home.png || true
