@@ -14,6 +14,7 @@ if [ -f jarvis-edit/AE-unsigned.ipa ]; then
   rm -rf /tmp/ae-bundle && mkdir -p /tmp/ae-bundle
   cp jarvis-edit/AE-unsigned.ipa /tmp/ae-bundle/
   cp /tmp/ae-sim.png /tmp/ae-bundle/ 2>/dev/null || true
+  cp /tmp/ae-home.png /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-sim.log /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-tests.log /tmp/ae-bundle/ 2>/dev/null || true
   cp /tmp/ae-build.log /tmp/ae-bundle/ 2>/dev/null || true

@@ -30,6 +30,16 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   build 2>&1 | tee /tmp/ae-build.log
 
+# Icon gate: the compiled asset catalog must be in the app bundle.
+# (A malformed AppIcon Contents.json once made actool silently drop the
+# icon, shipping a blank home-screen icon.)
+if [ ! -f build/Build/Products/Release-iphoneos/JarvisEdit.app/Assets.car ]; then
+  echo "ICON GATE FAILED: Assets.car missing from JarvisEdit.app"
+  ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
+  exit 1
+fi
+echo "icon gate passed: Assets.car present"
+
 rm -rf Payload AE-unsigned.ipa
 mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
@@ -68,6 +78,10 @@ echo "Built AE-unsigned.ipa"
   ls -lh /tmp/ae-sim.png
   test -s /tmp/ae-sim.png
   xcrun simctl terminate "$UDID" com.exotic.afteredit || true
+  # Home-screen screenshot: proves the AE icon renders (not blank/default).
+  sleep 3
+  xcrun simctl io "$UDID" screenshot /tmp/ae-home.png || true
+  ls -lh /tmp/ae-home.png || true
   echo "== simulator launch test PASSED =="
 } > /tmp/ae-sim.log 2>&1 || { tail -40 /tmp/ae-sim.log; echo "SIMULATOR TEST FAILED"; exit 1; }
 tail -20 /tmp/ae-sim.log
