@@ -66,8 +66,8 @@ enum TransformProperty: String, Codable, CaseIterable, Identifiable {
         guard compSize.width.isFinite, compSize.height.isFinite,
               compSize.width > 0, compSize.height > 0 else { return range }
         switch self {
-        case .positionX: return -compSize.width...(compSize.width * 2)
-        case .positionY: return -compSize.height...(compSize.height * 2)
+        case .positionX: return -Double(compSize.width)...(Double(compSize.width) * 2)
+        case .positionY: return -Double(compSize.height)...(Double(compSize.height) * 2)
         default: return range
         }
     }

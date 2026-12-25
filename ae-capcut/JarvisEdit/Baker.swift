@@ -23,14 +23,12 @@ enum ClipBaker {
     /// otherwise pass a path compare and the bake would delete the
     /// source clip).
     static func sameFile(_ a: URL, _ b: URL) -> Bool {
-        let pa = a.resolvingSymlinksInPath().standardizedFileURL.path
-        let pb = b.resolvingSymlinksInPath().standardizedFileURL.path
+        let pa: String = a.resolvingSymlinksInPath().standardizedFileURL.path
+        let pb: String = b.resolvingSymlinksInPath().standardizedFileURL.path
         if pa.lowercased() == pb.lowercased() { return true }
-        let ia = try? a.resourceValues(
-            forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-        let ib = try? b.resourceValues(
-            forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-        if let ia, let ib { return ia.isEqual(ib) }
+        let ia: (any NSCopying & NSObjectProtocol & Sendable)? = try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        let ib: (any NSCopying & NSObjectProtocol & Sendable)? = try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        if let ia, let ib { return (ia as AnyObject).isEqual(ib) }
         return false
     }
 
@@ -40,13 +38,13 @@ enum ClipBaker {
                      fps: Int, mode: Mode,
                      progress: ((Double) -> Void)? = nil,
                      shouldCancel: (() -> Bool)? = nil) -> Bool {
-        guard layer.duration.isFinite, layer.duration > 0,
-              layer.speed.isFinite, layer.speed > 0,
-              layer.trimStart.isFinite, layer.trimStart >= 0,
-              layer.sourceDuration.isFinite, fps > 0,
-              fps <= 240,
-              !sameFile(sourceURL, destURL)
-        else { return false }
+        let durOK: Bool = layer.duration.isFinite && layer.duration > 0
+        let spdOK: Bool = layer.speed.isFinite && layer.speed > 0
+        let trimOK: Bool = layer.trimStart.isFinite && layer.trimStart >= 0
+        let srcOK: Bool = layer.sourceDuration.isFinite
+        let fpsOK: Bool = fps > 0 && fps <= 240
+        guard durOK, spdOK, trimOK, srcOK, fpsOK,
+              !sameFile(sourceURL, destURL) else { return false }
         let asset = AVURLAsset(url: sourceURL)
         let assetDuration = asset.duration.seconds
         guard assetDuration.isFinite, assetDuration > 0,

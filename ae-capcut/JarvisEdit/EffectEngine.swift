@@ -176,31 +176,31 @@ enum EffectEngine {
                 // shears the blurred shadow at the layer boundary.
                 shadow = filtered("CIGaussianBlur", shadow,
                                   ["inputRadius": effect.secondary])
-                    .cropped(to: extent.insetBy(dx: -pad, dy: -pad))
+                    .cropped(to: extent.insetBy(dx: CGFloat(-pad), dy: CGFloat(-pad)))
             }
             shadow = shadow.transformed(by: CGAffineTransform(
-                translationX: effect.intensity * 0.6, y: -effect.intensity))
+                translationX: CGFloat(effect.intensity * 0.6), y: CGFloat(-effect.intensity)))
             return image.composited(over: shadow)
-                .cropped(to: extent.insetBy(dx: -pad, dy: -pad))
+                .cropped(to: extent.insetBy(dx: CGFloat(-pad), dy: CGFloat(-pad)))
         case "curves":
             let k = effect.intensity / 100 * 0.22
             return alphaPreserving(filtered("CIToneCurve", image, [
                 "inputPoint0": CIVector(x: 0, y: 0),
-                "inputPoint1": CIVector(x: 0.25, y: max(0, 0.25 - k)),
+                "inputPoint1": CIVector(x: 0.25, y: CGFloat(max(0, 0.25 - k))),
                 "inputPoint2": CIVector(x: 0.5, y: 0.5),
-                "inputPoint3": CIVector(x: 0.75, y: min(1, 0.75 + k)),
+                "inputPoint3": CIVector(x: 0.75, y: CGFloat(min(1, 0.75 + k))),
                 "inputPoint4": CIVector(x: 1, y: 1)
             ]), over: image)
         case "levels":
             let black = effect.intensity / 100
             let scale = 1 / max(0.1, 1 - black)
             var out = filtered("CIColorMatrix", image, [
-                "inputRVector": CIVector(x: scale, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: scale, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: scale, w: 0),
+                "inputRVector": CIVector(x: CGFloat(scale), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(scale), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(scale), w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputBiasVector": CIVector(x: -black * scale, y: -black * scale,
-                                            z: -black * scale, w: 0)
+                "inputBiasVector": CIVector(x: CGFloat(-black * scale), y: CGFloat(-black * scale),
+                                            z: CGFloat(-black * scale), w: 0)
             ])
             // Clamp below-black negatives: pow(negative, fractional)
             // in gamma is undefined/NaN in Metal.
@@ -266,7 +266,7 @@ enum EffectEngine {
         case "temperature":
             // Higher K = warmer; 6500 = identity.
             return alphaPreserving(filtered("CITemperatureAndTint", image,
-                            ["inputNeutral": CIVector(x: effect.intensity, y: 0),
+                            ["inputNeutral": CIVector(x: CGFloat(effect.intensity), y: 0),
                              "inputTargetNeutral": CIVector(x: 6500, y: 0)]),
                             over: image)
         case "lutPreset":
@@ -452,9 +452,9 @@ enum EffectEngine {
         let t = CGFloat(min(max(threshold, 0), 0.95))
         let scale = 1 / max(0.05, 1 - t)
         var brights = filtered("CIColorMatrix", image, [
-            "inputRVector": CIVector(x: scale, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: scale, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: scale, w: 0),
+            "inputRVector": CIVector(x: CGFloat(scale), y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: CGFloat(scale), z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(scale), w: 0),
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputBiasVector": CIVector(x: -t * scale, y: -t * scale, z: -t * scale, w: 0)
         ])
@@ -790,10 +790,10 @@ enum EffectEngine {
         // Alpha rides only on G: full alpha on all three channels
         // screen-blends to 1-(1-a)^3, dark-fringing text/PNG edges.
         let r = channel(image, r: true, g: false, b: false, keepAlpha: false)
-            .transformed(by: CGAffineTransform(translationX: offset, y: 0))
+            .transformed(by: CGAffineTransform(translationX: CGFloat(offset), y: 0))
         let g = channel(image, r: false, g: true, b: false)
         let b = channel(image, r: false, g: false, b: true, keepAlpha: false)
-            .transformed(by: CGAffineTransform(translationX: -offset, y: 0))
+            .transformed(by: CGAffineTransform(translationX: CGFloat(-offset), y: 0))
         // Addition of premultiplied channels is exact; screen
         // blend with alpha-0 R/B contributed nothing on opaque.
         var out = blend(r, over: g, mode: "add", opacity: 1)
@@ -890,10 +890,10 @@ enum EffectEngine {
             let bh = (ys.max() ?? 0) - (ys.min() ?? 0)
             if bw < 1e-4 || bh < 1e-4 { return image }
         }
-        let rect = CGRect(x: mask.x * compSize.width,
-                          y: (1 - mask.y - mask.height) * compSize.height,
-                          width: mask.width * compSize.width,
-                          height: mask.height * compSize.height)
+        let rect = CGRect(x: CGFloat(mask.x) * compSize.width,
+                          y: CGFloat(1 - mask.y - mask.height) * compSize.height,
+                          width: CGFloat(mask.width) * compSize.width,
+                          height: CGFloat(mask.height) * compSize.height)
         if mask.shape == "pen" && mask.points.count < 3 { return image }
         // Masks have no keyframes: cache the final (expanded/feathered/
         // inverted) mask instead of re-blurring full-frame every frame.
@@ -937,10 +937,10 @@ enum EffectEngine {
                 format.scale = 1
                 format.opaque = true
                 let renderer = UIGraphicsImageRenderer(size: compSize, format: format)
-                let uiRect = CGRect(x: mask.x * compSize.width,
-                                    y: mask.y * compSize.height,
-                                    width: mask.width * compSize.width,
-                                    height: mask.height * compSize.height)
+                let uiRect = CGRect(x: CGFloat(mask.x) * compSize.width,
+                                    y: CGFloat(mask.y) * compSize.height,
+                                    width: CGFloat(mask.width) * compSize.width,
+                                    height: CGFloat(mask.height) * compSize.height)
                 let drawn = renderer.image { ctx in
                     UIColor.black.setFill()
                     ctx.fill(CGRect(origin: .zero, size: compSize))
@@ -948,8 +948,8 @@ enum EffectEngine {
                     let path = UIBezierPath()
                     if mask.shape == "pen" {
                         for (i, pt) in mask.points.enumerated() {
-                            let p = CGPoint(x: pt.x * compSize.width,
-                                            y: pt.y * compSize.height)
+                            let p = CGPoint(x: CGFloat(pt.x) * compSize.width,
+                                            y: CGFloat(pt.y) * compSize.height)
                             if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
                         }
                     } else if mask.shape == "triangle" {
