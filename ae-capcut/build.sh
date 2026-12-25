@@ -50,7 +50,7 @@ fi
 xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   -configuration Release -sdk iphoneos \
   -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO OTHER_SWIFT_FLAGS='-Xfrontend -solver-expression-time-threshold=600' \
   build > /tmp/aecap-build.log 2>&1 || {
     echo "::error::xcodebuild failed: $(grep -m8 'error:' /tmp/aecap-build.log | tr '\n' ' ' | cut -c1-1200)"
     exit 1
@@ -103,7 +103,7 @@ echo "Built AE-Cap-unsigned.ipa"
   xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
     -configuration Release -sdk iphonesimulator \
     -derivedDataPath build-sim \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO OTHER_SWIFT_FLAGS='-Xfrontend -solver-expression-time-threshold=600' \
     build || exit 1
   echo "sim build exit: 0"
   UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
