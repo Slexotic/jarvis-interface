@@ -100,5 +100,3 @@ and a simulator install/launch/screenshot test must pass or the build
 fails; screenshot + logs are bundled into the artifact for inspection.
 
 <!-- build 0.1 -->
-
-<!-- CI retrigger 2026-12-25 -->

@@ -975,6 +975,7 @@ enum EffectEngine {
                 maskImage = CIImage(color: .white).cropped(to: rect)
                     .composited(over: CIImage(color: .black)
                         .cropped(to: CGRect(origin: .zero, size: compSize)))
+                    .cropped(to: CGRect(origin: .zero, size: compSize))
             }
             if mask.expansion != 0 {
                 // Clamp first like feather: shrink sampled the

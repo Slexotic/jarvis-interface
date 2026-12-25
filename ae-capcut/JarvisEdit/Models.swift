@@ -1197,11 +1197,11 @@ enum BeatDetection {
                   i == 0 || flux[i] >= flux[i - 1],
                   i == peaks.count - 1 || flux[i] >= flux[i + 1]
             else { continue }
-            if let last = beats.last, t - last < minInterval {
+            if let last = beats.last, t - last < minInterval - 1e-9 {  // FP epsilon: on-grid 0.24s spacings computed 0.23999...
                 // Strongest in window wins, but only inside the
                 // anchored window; past it, skip rather than
                 // append a beat violating min interval vs chosen.
-                if t - windowStart < minInterval,
+                if t - windowStart < minInterval - 1e-9,
                    flux[i] > (beatFlux.last ?? 0) {
                     beats[beats.count - 1] = t
                     beatFlux[beatFlux.count - 1] = flux[i]
@@ -1420,6 +1420,14 @@ extension JELayer {
         shapeStrokeWidth = min(max(finite(shapeStrokeWidth, 8), 0), 200)
         if !["none", "alpha", "alphaInvert", "luma", "lumaInvert"].contains(matteMode) {
             matteMode = "none"
+        }
+        // Null/Adjustment can never carry a matte; Null masks never
+        // render and have no UI to clear (cycle 1244).
+        if kind == .null || kind == .adjustment { matteMode = "none" }
+        if kind == .null { mask = nil; extraMasks = [] }
+        // Promote extra-only mask state into main slot (cycle 1244).
+        if mask == nil, !extraMasks.isEmpty {
+            mask = extraMasks.removeFirst()
         }
         if !["none", "typewriter", "rise", "fade", "bounce"].contains(textAnim) {
             textAnim = "none"

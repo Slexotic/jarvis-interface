@@ -481,7 +481,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                     Text("S").font(.caption2.bold())
                         .frame(width: 44, height: 46)
                         .contentShape(Rectangle())
-                        .foregroundColor(layer.solo ? .yellow : .white.opacity(0.6))
+                        .foregroundColor(layer.solo ? .yellow : .white.opacity(0.92))
                 }
                 .accessibilityLabel("Solo \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
                 .accessibilityValue(layer.solo ? "Soloed" : "Not soloed")
@@ -490,7 +490,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .font(.caption2)
                         .frame(width: 44, height: 46)
                         .contentShape(Rectangle())
-                        .foregroundColor(layer.locked ? .orange : .white.opacity(0.6))
+                        .foregroundColor(layer.locked ? .orange : .white.opacity(0.92))
                 }
                 .accessibilityLabel(layer.locked ? "Unlock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Lock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
                 }

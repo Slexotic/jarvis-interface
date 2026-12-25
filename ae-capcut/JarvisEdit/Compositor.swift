@@ -1022,6 +1022,12 @@ final class JECompositor: NSObject, AVVideoCompositing {
                 ? layer.effects.map { layer.evaluatedEffect($0, atLocalTime: local) }
                 : []
             if layer.kind == .adjustment {
+                // Fx off / no enabled known effect: true bypass.
+                // Transform/blend alone must not alter the frame
+                // (cycle 1232).
+                guard effects.contains(where: {
+                    $0.enabled && EffectCatalog.spec($0.type) != nil
+                }) else { continue }
                 // Opacity 0 adjustment is invisible in AE regardless of
                 // blend mode/parent (parenting only multiplies down).
                 if layer.evaluatedTransform(atLocalTime: local).opacity <= 0 {

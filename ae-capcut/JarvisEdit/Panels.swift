@@ -46,6 +46,7 @@ private struct EmptySelection: View {
                     Button("Text") { store.addTextLayer() }
                     Button("Adjustment") { store.addAdjustmentLayer() }
                     Button("Solid") { store.addSolidLayer() }
+                    Button("Shape") { store.addShapeLayer() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
@@ -376,13 +377,14 @@ struct TransformPanel: View {
             HStack(spacing: 10) {
                 Text("Center").foregroundColor(JETheme.textDim)
                 Button("Center in Comp") {
+                    store.requestPause()  // atomic keyframe time
                     store.flushUndoStep()
                     store.setPropertyValue(.positionX, Double(store.project.width) / 2)
                     store.setPropertyValue(.positionY, Double(store.project.height) / 2)
                     let keyframed = !(layer.keyframes["positionX"]?.isEmpty ?? true)
                         || !(layer.keyframes["positionY"]?.isEmpty ?? true)
                     let outside = store.playhead < layer.start
-                        || store.playhead > layer.start + layer.duration
+                        || store.playhead >= layer.start + layer.duration
                     store.statusMessage = outside
                         ? "Center keyframe set at clip edge — move playhead inside the clip to see it"
                         : keyframed
@@ -394,6 +396,7 @@ struct TransformPanel: View {
                 .buttonStyle(.bordered).controlSize(.large).font(.caption)
                 .disabled(layer.locked)
                 Button("Center Anchor Point") {
+                    store.requestPause()  // atomic keyframe time
                     // Compensate position so the layer does not jump
                     // (AE keeps it in place).
                     store.flushUndoStep()
@@ -415,7 +418,7 @@ struct TransformPanel: View {
                     let kf = ["anchorX","anchorY","positionX","positionY"].contains {
                         !(layer.keyframes[$0]?.isEmpty ?? true) }
                     let out = store.playhead < layer.start
-                        || store.playhead > layer.start + layer.duration
+                        || store.playhead >= layer.start + layer.duration
                     store.statusMessage = out
                         ? "Anchor keyframes set at clip edge — move playhead inside the clip to see it"
                         : kf
@@ -661,7 +664,7 @@ struct TransformPanel: View {
                 Spacer()
                 Button {
                     store.requestPause()
-                    speedText = String(format: "%.4g", layer.speed)
+                    speedText = String(format: "%.10g", layer.speed)
                     modalLayerID = store.selectedLayerID
                     showSpeedEntry = true
                 } label: {
@@ -914,7 +917,7 @@ struct TransformPanel: View {
                         ? String(format: "%.0f", value * Double(store.project.width))
                         : p == .anchorY
                             ? String(format: "%.0f", value * Double(store.project.height))
-                            : String(format: "%.4g", value)
+                            : String(format: "%.10g", value)
                     store.requestPause()
                     modalLayerID = store.selectedLayerID
                     numericProperty = p
@@ -1055,6 +1058,8 @@ struct TransformPanel: View {
                         ? String(format: "%.0f pixels", value * Double(store.project.height))
                         : String(format: "%.0f", value))
                     .accessibilityAdjustableAction { direction in
+                        store.requestPause()  // VO swipe must not spray
+                        // keyframes at advancing playhead (cycle 1236)
                         let step: Double = (p == .anchorX || p == .anchorY)
                             ? 0.01 : 1
                         store.setPropertyValue(
@@ -1788,7 +1793,7 @@ struct EffectControlsPanel: View {
             }
             Divider()
             Button {
-                presetName = "\(layer.name) Preset"
+                presetName = "\(String(layer.name.prefix(53))) Preset"
                 presetLayerID = layer.id
                 showPresetName = true
             } label: {
@@ -2245,7 +2250,7 @@ struct EffectControlsPanel: View {
     /// Prefill precision: rounded display format rewrote the
     /// value when Set was tapped with no edit.
     private func fxPrecise(_ v: Double, _ range: ClosedRange<Double>) -> String {
-        String(format: "%.4g", v)
+        String(format: "%.10g", v)
     }
     private func fxFormat(_ v: Double, _ range: ClosedRange<Double>) -> String {
         let span = range.upperBound - range.lowerBound

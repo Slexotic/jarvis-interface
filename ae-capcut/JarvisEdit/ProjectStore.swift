@@ -159,6 +159,10 @@ final class ProjectStore: ObservableObject {
             // announcement) the setter would have. After presets
             // load, so their message clears too.
             let message = statusMessage
+            DispatchQueue.main.async {
+                UIAccessibility.post(notification: .announcement,
+                                     argument: message)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.statusMessage == message else { return }
                 self.statusMessage = ""
@@ -422,6 +426,8 @@ final class ProjectStore: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.savePendingSince = nil
+            self.saveWork = nil  // stale non-nil forced save on
+            // every memory warning (cycle 1233)
             self.saveQueue.async {
                 // Serial queue + generation: an older save can never land
                 // after a newer one.
@@ -634,6 +640,7 @@ final class ProjectStore: ObservableObject {
     func saveNow() {
         savePendingSince = nil
         saveWork?.cancel()
+        saveWork = nil
         _ = bumpSaveGeneration()
         let snapshot = project
         // Background task buys the sync write time to drain before
@@ -676,9 +683,10 @@ final class ProjectStore: ObservableObject {
     }
     func toggleSolo(_ id: UUID) {
         flushPendingUndo()  // discrete op: own undo step
+        let wasSolo = project.layers.first(where: { $0.id == id })?.solo
         updateLayer(id) { $0.solo.toggle() }  // lock covers render switches
         if let l = project.layers.first(where: { $0.id == id }),
-           l.solo, !l.enabled {
+           l.solo != wasSolo, l.solo, !l.enabled {
             statusMessage = "Solo on — layer is hidden, unhide it to see it soloed"
         }
     }
@@ -688,8 +696,10 @@ final class ProjectStore: ObservableObject {
     }
     func toggleShy(_ id: UUID) {
         flushPendingUndo()  // discrete op: own undo step
+        let wasShy = project.layers.first(where: { $0.id == id })?.shy
         updateLayer(id) { $0.shy.toggle() }  // lock covers render switches
-        if let l = project.layers.first(where: { $0.id == id }), l.shy,
+        if let l = project.layers.first(where: { $0.id == id }),
+           l.shy != wasShy, l.shy,
            UserDefaults.standard.bool(forKey: "hideShy"),
            selectedLayerID == id {
             statusMessage = "Shy on — selected layer stays visible until you select another"
@@ -1166,7 +1176,11 @@ final class ProjectStore: ObservableObject {
         let oldDuration = project.duration
         var layer = JELayer(name: "Solid", kind: .solid)
         layer.start = min(playhead, max(0, project.duration - 0.5))
-        layer.duration = min(2, max(0.5, 3600 - layer.start))
+        let hasClips = project.layers.contains {
+            $0.kind == .video || $0.kind == .image }
+        layer.duration = hasClips
+            ? min(2, max(0.5, project.duration - layer.start))
+            : min(2, max(0.5, 3600 - layer.start))
         layer.transform.positionX = Double(project.width) / 2
         layer.transform.positionY = Double(project.height) / 2
         guard project.layers.count < 500 else {
@@ -2190,7 +2204,7 @@ final class ProjectStore: ObservableObject {
             return
         }
         project.beats = project.beats.map { $0 + dt }
-        statusMessage = "Beats nudged \(frames > 0 ? "+" : "")\(Int(frames)) frame — Undo restores"
+        statusMessage = "Beats nudged \(frames > 0 ? "+" : "")\(Int(frames)) frame — first beat now \(String(format: "%.2f", project.beats.first ?? 0))s — Undo restores"
     }
     func clearBeats() {
         flushPendingUndo()  // discrete op: own undo step
@@ -2243,7 +2257,12 @@ final class ProjectStore: ObservableObject {
         let oldDuration = project.duration
         var layer = JELayer(name: "Shape Layer", kind: .shape)
         layer.start = min(playhead, max(0, project.duration - 0.5))
-        layer.duration = min(2, max(0.5, 3600 - layer.start))
+        // Clamp to comp end like text (cycle 1246).
+        let hasClips = project.layers.contains {
+            $0.kind == .video || $0.kind == .image }
+        layer.duration = hasClips
+            ? min(2, max(0.5, project.duration - layer.start))
+            : min(2, max(0.5, 3600 - layer.start))
         layer.solidColorHex = "#3D7BFF"
         layer.textColorHex = "#FFFFFF"
         layer.transform.positionX = Double(project.width) / 2
@@ -2601,7 +2620,7 @@ final class ProjectStore: ObservableObject {
                 }
                 // Unreadable/silent/out-of-window song: never replace
                 // real Scale animation with flat keyframes.
-                guard !peaks.isEmpty, maxPeak > 0 else {
+                guard !peaks.isEmpty, maxPeak > 0.001 else {  // inaudible floor, matches BeatDetection
                     self.statusMessage = "No audio level found over this layer — Scale keyframes unchanged"
                     return
                 }
