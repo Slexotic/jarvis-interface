@@ -998,7 +998,7 @@ final class JECompositor: NSObject, AVVideoCompositing {
             self.generationLock.lock()
             let cancelled = gen != self.generation
             self.generationLock.unlock()
-            if cancelled || request.isCancelled {
+            if cancelled {
                 // Stale scrub/seek frame: skip the full render.
                 request.finishCancelledRequest()
                 return

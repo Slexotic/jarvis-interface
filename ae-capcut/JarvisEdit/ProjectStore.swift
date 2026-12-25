@@ -242,7 +242,7 @@ final class ProjectStore: ObservableObject {
         // so collecting refs from them can't work. Skip pruning
         // entirely while any quarantine file exists.
         guard let docs = try? FileManager.default.contentsOfDirectory(
-            at: Self.documents, includingPropertiesForKeys: nil)
+            at: ProjectStore.documents, includingPropertiesForKeys: nil)
         else { return }  // listing failed: fail closed, never prune
         if docs.contains(where: {
                $0.lastPathComponent.hasPrefix("project-corrupt-")
@@ -259,7 +259,7 @@ final class ProjectStore: ObservableObject {
                      "project.json.session-bak.prev",
                      "project-before-new.json",
                      "project-before-new.json.prev"] {
-            let bak = Self.documents.appendingPathComponent(name)
+            let bak = ProjectStore.documents.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: bak.path) else { continue }
             // A backup that exists but won't decode may still be
             // manually recoverable: never prune its media.
@@ -301,12 +301,12 @@ final class ProjectStore: ObservableObject {
     // Created once: mediaURL is called per layer per rebuild,
     // createDirectory per call was syscall churn in hot paths.
     static let mediaDir: URL = {
-        let d = Self.documents.appendingPathComponent("Media", isDirectory: true)
+        let d = ProjectStore.documents.appendingPathComponent("Media", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
     static let exportsDir: URL = {
-        var d = Self.documents.appendingPathComponent("Exports", isDirectory: true)
+        var d = ProjectStore.documents.appendingPathComponent("Exports", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         // Re-renderable multi-GB MP4s must not inflate iCloud backup.
         var values = URLResourceValues()
@@ -480,7 +480,7 @@ final class ProjectStore: ObservableObject {
             }
             return
         }
-        let bak = Self.documents.appendingPathComponent("project.json.bak")
+        let bak = ProjectStore.documents.appendingPathComponent("project.json.bak")
         var pendingBak: Data?
         let mainSize = (try? FileManager.default.attributesOfItem(
             atPath: Self.projectFile.path)[.size] as? Int) ?? 0
@@ -499,7 +499,7 @@ final class ProjectStore: ObservableObject {
             // launch so an accidental wipe + one more edit can't
             // destroy every recovery copy (.bak is one save deep).
             if !Self.sessionBakWritten {
-                let sessionBak = Self.documents
+                let sessionBak = ProjectStore.documents
                     .appendingPathComponent("project.json.session-bak")
                 if (try? old.write(to: sessionBak, options: .atomic)) != nil {
                     Self.sessionBakWritten = true
@@ -2581,7 +2581,8 @@ final class ProjectStore: ObservableObject {
         let songFile = audio.fileName
         statusMessage = "Detecting beats…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let buckets = min(20000, max(400, Int(min(duration.isFinite ? max(duration, 0) : 0, 400) * 50)))
+            let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
             let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             let found = BeatDetection.beats(fromPeaks: peaks, duration: duration)
             DispatchQueue.main.async {
@@ -2660,7 +2661,8 @@ final class ProjectStore: ObservableObject {
         let duration = audio.sourceDuration
         statusMessage = "Converting audio to keyframes…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let buckets = min(20000, max(400, Int(min(duration.isFinite ? max(duration, 0) : 0, 400) * 50)))
+            let durCapped: Double = min(duration.isFinite ? max(duration, 0) : 0, 400)
+            let buckets: Int = min(20000, max(400, Int(durCapped * 50)))
             let peaks = Waveform.peaks(url: url, buckets: buckets, cancelFlag: scanFlag)
             DispatchQueue.main.async {
                 if self?.convertScanFlag === scanFlag {
@@ -3018,9 +3020,9 @@ final class ProjectStore: ObservableObject {
                 // Hoisted above do: catch rollback references both
                 // (do-block lets are not visible in catch — that was
                 // a verified compile error, cycle 1210).
-                let recovery = Self.documents
+                let recovery = ProjectStore.documents
                     .appendingPathComponent("project-before-new.json")
-                let recoveryPrev = Self.documents
+                let recoveryPrev = ProjectStore.documents
                     .appendingPathComponent("project-before-new.json.prev")
                 do {
                     // Rotate: a second New Project must not destroy
@@ -3059,7 +3061,7 @@ final class ProjectStore: ObservableObject {
     /// Recovery copy from the last New Project (survives relaunch,
     /// unlike Undo). Exposed so the Project panel can offer restore.
     var hasRecoveryProject: Bool {
-        FileManager.default.fileExists(atPath: Self.documents
+        FileManager.default.fileExists(atPath: ProjectStore.documents
             .appendingPathComponent("project-before-new.json").path)
     }
 
@@ -3074,9 +3076,9 @@ final class ProjectStore: ObservableObject {
         cancelAudioScans()
         cancelBake(silent: true)
         flushPendingUndo()
-        let recovery = Self.documents
+        let recovery = ProjectStore.documents
             .appendingPathComponent("project-before-new.json")
-        let recoveryPrev = Self.documents
+        let recoveryPrev = ProjectStore.documents
             .appendingPathComponent("project-before-new.json.prev")
         let recoverySize = (try? FileManager.default.attributesOfItem(
             atPath: recovery.path)[.size] as? Int) ?? 0

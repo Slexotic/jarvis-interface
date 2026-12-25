@@ -263,7 +263,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                             allowAudio: Bool = false, vo: String? = nil,
                             action: @escaping () -> Void) -> some View {
         let audioBlocks = audioSelected && !allowAudio
-        Button(action: action) {
+        return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.subheadline)
                 .padding(.vertical, 6)

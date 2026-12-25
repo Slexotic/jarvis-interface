@@ -2538,7 +2538,7 @@ struct EffectControlsPanel: View {
                     } label: {
                         Text(fxFormat(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).intensity, spec.paramRange))
                             .font(.caption.monospacedDigit())
-                            .frame(minWidth: 40, height: 36, alignment: .trailing)
+                            .frame(minWidth: 40, minHeight: 36, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2626,7 +2626,7 @@ struct EffectControlsPanel: View {
                         } label: {
                             Text(fxFormat(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).secondary, spec.secondaryRange))
                                 .font(.caption.monospacedDigit())
-                                .frame(minWidth: 40, height: 36, alignment: .trailing)
+                                .frame(minWidth: 40, minHeight: 36, alignment: .trailing)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
