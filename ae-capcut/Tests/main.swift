@@ -1729,6 +1729,70 @@ check("trimStart clamped to source", {
     l.sanitize()
     return approx(l.trimStart, 0)
 }())
+// Timeline edit math: split at beats / ripple / trim / sequence
+check("beat split inside only", TimelineEditMath.beatSplitTimes(
+    start: 1, end: 4, beats: [0.5, 1, 2, 3, 4, 4.5]) == [2, 3])
+check("beat split unsorted dupes junk", TimelineEditMath.beatSplitTimes(
+    start: 0, end: 3, beats: [2, .nan, 1, 1, .infinity]) == [1, 2])
+check("beat split min segment edges", TimelineEditMath.beatSplitTimes(
+    start: 0, end: 2, beats: [0.05, 0.5, 0.53, 1.95]).isEmpty == false
+    && TimelineEditMath.beatSplitTimes(
+        start: 0, end: 2, beats: [0.05, 0.5, 0.53, 1.95]) == [0.5])
+check("beat split empty/invalid", TimelineEditMath.beatSplitTimes(
+    start: 2, end: 2, beats: [2]).isEmpty
+    && TimelineEditMath.beatSplitTimes(
+        start: .nan, end: 3, beats: [1]).isEmpty)
+check("ripple shifts later layers only", approx(
+    TimelineEditMath.rippleStart(5, deletedStart: 2, deletedEnd: 4), 3)
+    && approx(TimelineEditMath.rippleStart(
+        4, deletedStart: 2, deletedEnd: 4), 2)
+    && approx(TimelineEditMath.rippleStart(
+        3, deletedStart: 2, deletedEnd: 4), 3)
+    && approx(TimelineEditMath.rippleStart(
+        1, deletedStart: 2, deletedEnd: 4), 1))
+check("ripple playhead follows content", approx(
+    TimelineEditMath.ripplePlayhead(6, deletedStart: 2, deletedEnd: 4), 4)
+    && approx(TimelineEditMath.ripplePlayhead(
+        3, deletedStart: 2, deletedEnd: 4), 2)
+    && approx(TimelineEditMath.ripplePlayhead(
+        1, deletedStart: 2, deletedEnd: 4), 1))
+check("trim head delta inside only", approx(
+    TimelineEditMath.trimHeadDelta(start: 1, end: 5, playhead: 2.5) ?? -1, 1.5)
+    && TimelineEditMath.trimHeadDelta(start: 1, end: 5, playhead: 1) == nil
+    && TimelineEditMath.trimHeadDelta(start: 1, end: 5, playhead: 0.5) == nil
+    && TimelineEditMath.trimHeadDelta(start: 1, end: 5, playhead: 4.99) == nil)
+check("trim tail duration inside only", approx(
+    TimelineEditMath.trimTailDuration(start: 1, end: 5, playhead: 3) ?? -1, 2)
+    && TimelineEditMath.trimTailDuration(start: 1, end: 5, playhead: 5) == nil
+    && TimelineEditMath.trimTailDuration(start: 1, end: 5, playhead: 6) == nil
+    && TimelineEditMath.trimTailDuration(
+        start: 1, end: 5, playhead: .nan) == nil)
+check("sequence end to end anchored", TimelineEditMath.sequenceStarts(
+    durations: [2, 3, 1], firstStart: 0.5, overlap: 0) == [0.5, 2.5, 5.5])
+check("sequence overlap joins", TimelineEditMath.sequenceStarts(
+    durations: [2, 2], firstStart: 0, overlap: 0.25) == [0, 1.75])
+check("sequence overlap clamped forward", {
+    let s = TimelineEditMath.sequenceStarts(
+        durations: [0.1, 2, 2], firstStart: 0, overlap: 5)
+    return s.count == 3 && s[1] > s[0] && s[2] > s[1]
+}())
+check("sequence junk durations finite", TimelineEditMath.sequenceStarts(
+    durations: [.nan, 1], firstStart: 1, overlap: .nan)
+    .allSatisfy { $0.isFinite })
+check("parent opacity child partial", {
+    var c = JETransform(); c.opacity = 80
+    var p = JETransform(); p.opacity = 50
+    return approx(c.parented(by: p, compWidth: 1080,
+                             compHeight: 1920).opacity, 40)
+}())
+check("grandparent opacity chain multiplies", {
+    var c = JETransform(); c.opacity = 100
+    var p = JETransform(); p.opacity = 50
+    let once = c.parented(by: p, compWidth: 1080, compHeight: 1920)
+    return approx(once.parented(by: p, compWidth: 1080,
+                                compHeight: 1920).opacity, 25)
+}())
+
 check("test count pinned", checkCount >= 365)
 
 print(failures == 0 ? "ALL TESTS PASSED" : "\(failures) TEST(S) FAILED")

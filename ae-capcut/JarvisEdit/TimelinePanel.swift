@@ -201,6 +201,35 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .frame(minHeight: 38).contentShape(Rectangle())
                 }
                 toolButton("Split", "scissors", vo: "Split \(store.selectedLayer?.name ?? "layer") at playhead") { store.splitSelectedAtPlayhead() }
+                toolButton("Split at Beats", "music.note.list", vo: "Split \(store.selectedLayer?.name ?? "layer") at every beat marker inside it") { store.splitSelectedAtBeats() }
+                Menu {
+                    Button { store.rippleDeleteSelected() } label: {
+                        Label("Ripple Delete Selected", systemImage: "trash")
+                    }
+                    .disabled(store.selectedLayerID == nil || audioSelected)
+                    Divider()
+                    Button { store.trimSelectedHeadToPlayhead() } label: {
+                        Label("Trim Head to Playhead", systemImage: "arrow.left.to.line")
+                    }
+                    .disabled(store.selectedLayerID == nil || audioSelected)
+                    Button { store.trimSelectedTailToPlayhead() } label: {
+                        Label("Trim Tail to Playhead", systemImage: "arrow.right.to.line")
+                    }
+                    .disabled(store.selectedLayerID == nil || audioSelected)
+                    Divider()
+                    Button { store.sequenceLayers() } label: {
+                        Label("Sequence Layers (End to End)", systemImage: "arrow.right.circle")
+                    }
+                    Button { store.sequenceLayers(overlap: 0.25) } label: {
+                        Label("Sequence Layers (0.25s Overlap)", systemImage: "arrow.right.circle.fill")
+                    }
+                } label: {
+                    Label("Ripple / Trim / Sequence", systemImage: "wand.and.stars")
+                        .font(.subheadline)
+                        .frame(minHeight: 38).contentShape(Rectangle())
+                }
+                .foregroundColor(JETheme.textDim)
+                .accessibilityLabel("Ripple delete, trim to playhead, sequence layers")
                 toolButton("Delete", "trash", allowAudio: true, vo: audioSelected ? "Delete song \(store.project.audio?.name ?? "")" : "Delete layer \(store.selectedLayer?.name ?? "")") {
                     if audioSelected {
                         store.deleteAudio()

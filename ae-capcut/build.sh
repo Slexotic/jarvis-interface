@@ -30,7 +30,7 @@ if ! /tmp/aecap-tests >> /tmp/aecap-tests.log 2>&1; then
   echo "::error::unit tests failed: $(grep -E '^FAIL' /tmp/aecap-tests.log | head -10 | tr '\n' ' ' | cut -c1-900)"
   exit 1
 fi
-echo "unit tests passed"
+echo "::notice::unit tests passed"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   brew install xcodegen
@@ -73,7 +73,7 @@ if ! ls build/Build/Products/Release-iphoneos/JarvisEdit.app/AppIcon*.png >/dev/
   ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
   exit 1
 fi
-echo "icon gate passed: Assets.car + AppIcon png present"
+echo "::notice::icon gate passed: Assets.car + AppIcon png present"
 
 # Info.plist gate: verify generated bundle metadata, not just the
 # project.yml declarations (a dropped Photos key crashes on-device).
@@ -88,7 +88,7 @@ EXEC_NAME=$(plutil -extract CFBundleExecutable raw "$APP/Info.plist" 2>/dev/null
 [ -x "$APP/$EXEC_NAME" ] || { echo "::error::PLIST GATE FAILED: executable $EXEC_NAME missing/not executable"; exit 1; }
 UTI=$(plutil -extract UTImportedTypeDeclarations.0.UTTypeIdentifier raw "$APP/Info.plist" 2>/dev/null || true)
 [ "$UTI" = "com.exotic.cube" ] || { echo "::error::PLIST GATE FAILED: cube UTI declaration missing ($UTI)"; exit 1; }
-echo "plist gate passed: $BID iOS $MINOS"
+echo "::notice::plist gate passed: $BID iOS $MINOS"
 
 rm -rf Payload AE-Cap-unsigned.ipa
 mkdir -p Payload
@@ -96,7 +96,7 @@ cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
 zip -r AE-Cap-unsigned.ipa Payload
 unzip -t AE-Cap-unsigned.ipa >/dev/null || { echo "::error::IPA GATE FAILED: zip corrupt"; exit 1; }
 unzip -l AE-Cap-unsigned.ipa | grep -q 'Payload/JarvisEdit.app/Info.plist' || { echo "::error::IPA GATE FAILED: Info.plist not in Payload"; exit 1; }
-echo "Built AE-Cap-unsigned.ipa"
+echo "::notice::Built AE-Cap-unsigned.ipa"
 
 # --- Simulator launch test (gate: failure fails the build) ---
 # Boots an iPhone simulator, installs, launches, screenshots. Evidence:
