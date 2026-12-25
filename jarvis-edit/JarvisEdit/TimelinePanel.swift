@@ -615,43 +615,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             // Short clips have no room for eye/Solo/lock switches:
             // long-press reaches them at any width.
             .contextMenu { layerContextMenu(layer) }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(layerAccessibilityLabel(layer, matteSourceIDs: matteSourceIDs))
-            .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
-            .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
-            .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {
-                store.toggleEnabled(layer.id)
-            }
-            .accessibilityAction(named: layer.solo ? "Unsolo Layer" : "Solo Layer") {
-                store.toggleSolo(layer.id)
-            }
-            .accessibilityAction(named: layer.locked ? "Unlock Layer" : "Lock Layer") {
-                store.toggleLocked(layer.id)
-            }
-            .accessibilityAction(named: "Duplicate Layer") {
-                store.selectedLayerID = layer.id; audioSelected = false
-                store.duplicateSelected()
-            }
-            .accessibilityAction(named: "Delete Layer") {
-                store.deleteLayer(layer.id)
-            }
-            .accessibilityAction(named: layer.guideLayer ? "Unguide Layer" : "Guide Layer") {
-                store.toggleGuideLayer(layer.id)
-            }
-            .accessibilityAction(named: layer.shy ? "Unshy Layer" : "Shy Layer") {
-                store.toggleShy(layer.id)
-            }
-            .accessibilityHint("Swipe up or down to move in time")
-            .accessibilityAdjustableAction { direction in
-                // Select moved layer: toolbar Delete must hit it,
-                // not a previously selected song (cycle 1254).
-                store.selectedLayerID = layer.id; audioSelected = false
-                let step = direction == .increment ? 0.1 : -0.1
-                store.updateLayer(layer.id) {
-                    $0.start = min(max(0, 3600 - $0.duration), max(0, $0.start + step))
-                }
-            }
-            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+            .modifier(LayerA11y(store: store, layer: layer,
+                                label: layerAccessibilityLabel(
+                                    layer, matteSourceIDs: matteSourceIDs),
+                                selected: selected,
+                                audioSelected: $audioSelected))
     }
 
     private func layerRow(_ layer: JELayer,
@@ -1012,3 +980,52 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             )
     }
 }
+
+private struct LayerA11y: ViewModifier {
+    let store: ProjectStore
+    let layer: JELayer
+    let label: String
+    let selected: Bool
+    @Binding var audioSelected: Bool
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(label)
+            .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
+            .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
+            .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {
+                store.toggleEnabled(layer.id)
+            }
+            .accessibilityAction(named: layer.solo ? "Unsolo Layer" : "Solo Layer") {
+                store.toggleSolo(layer.id)
+            }
+            .accessibilityAction(named: layer.locked ? "Unlock Layer" : "Lock Layer") {
+                store.toggleLocked(layer.id)
+            }
+            .accessibilityAction(named: "Duplicate Layer") {
+                store.selectedLayerID = layer.id; audioSelected = false
+                store.duplicateSelected()
+            }
+            .accessibilityAction(named: "Delete Layer") {
+                store.deleteLayer(layer.id)
+            }
+            .accessibilityAction(named: layer.guideLayer ? "Unguide Layer" : "Guide Layer") {
+                store.toggleGuideLayer(layer.id)
+            }
+            .accessibilityAction(named: layer.shy ? "Unshy Layer" : "Shy Layer") {
+                store.toggleShy(layer.id)
+            }
+            .accessibilityHint("Swipe up or down to move in time")
+            .accessibilityAdjustableAction { direction in
+                // Select moved layer: toolbar Delete must hit it,
+                // not a previously selected song (cycle 1254).
+                store.selectedLayerID = layer.id; audioSelected = false
+                let step = direction == .increment ? 0.1 : -0.1
+                store.updateLayer(layer.id) {
+                    $0.start = min(max(0, 3600 - $0.duration), max(0, $0.start + step))
+                }
+            }
+            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
