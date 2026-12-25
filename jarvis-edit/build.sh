@@ -3,6 +3,7 @@
 # XcodeGen generates the project, xcodebuild builds with signing OFF,
 # siboot signs on install. Run on a macOS GitHub Actions runner.
 set -euo pipefail
+trap 'echo "::error::AE build.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")"
 
 # App icon ships as base64 text (snapshot pushes are UTF-8 only); decode it.
