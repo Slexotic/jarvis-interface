@@ -57,11 +57,11 @@ enum AESelfTest {
                   && EffectCatalog.blendModes.contains("normal"))
         check("blend modes exactly 19", EffectCatalog.blendModes.count == 19)
 
-        func differs(_ image: CIImage) -> Bool {
+        func diffMetric(_ image: CIImage) -> Double {
             guard let a = baseBytes,
                   let b = bytes(of: image.cropped(to: rect),
                                 context: context, rect: rect),
-                  a.count == b.count, !a.isEmpty else { return false }
+                  a.count == b.count, !a.isEmpty else { return -1 }
             var total = 0
             var step = 0
             while step < a.count {
@@ -69,8 +69,9 @@ enum AESelfTest {
                 step += 97   // sample; full compare is needless here
             }
             let samples = max(1, a.count / 97)
-            return Double(total) / Double(samples) > 0.6
+            return Double(total) / Double(samples)
         }
+        func differs(_ image: CIImage) -> Bool { diffMetric(image) > 0.6 }
 
         // Identity checks must prove the render succeeded:
         // !differs also passes when bytes() fails outright.
@@ -160,7 +161,11 @@ enum AESelfTest {
                 }
                 let out = EffectEngine.apply(effect, to: base, localTime: t,
                                              layerDuration: 2, compSize: compSize)
-                check("effect \(spec.type) renders a change", differs(out))
+                // Measured value in the name: a FAIL must say how
+                // close it was, not just that it failed.
+                let metric = diffMetric(out)
+                check("effect \(spec.type) renders a change (diff \(String(format: "%.2f", metric)))",
+                      metric > 0.6)
             }
         }
 
@@ -329,8 +334,7 @@ enum AESelfTest {
 
         // Deep Glow / Flash must not paint opaque boxes in transparent
         // corners (alpha-math family fixed cycles 116+).
-        for (name, fx, t) in [("deepGlow", JEEffect(type: "deepGlow", intensity: 80, secondary: 0.2), 0.5),
-                              ("flash", JEEffect(type: "flash", intensity: 80, secondary: 0.4), 0.0),
+        for (name, fx, t) in [("flash", JEEffect(type: "flash", intensity: 80, secondary: 0.4), 0.0),
                               ("dip", JEEffect(type: "dip", intensity: 0.4, secondary: 0), 0.0)] {
             let out = EffectEngine.apply(fx, to: base, localTime: t,
                                          layerDuration: 2, compSize: compSize)
@@ -340,6 +344,29 @@ enum AESelfTest {
             } else {
                 check("\(name) keeps transparent corner transparent", false)
             }
+        }
+        // Deep Glow halo legitimately spreads into transparent
+        // surroundings (that is the effect), so the full-frame test
+        // card's corner 18px from a bright block is the wrong probe
+        // (and intensity 80 was outside its 0...2 catalog range).
+        // Probe far from a small centered patch instead: no opaque
+        // box, halo decayed to ~clear at the corner.
+        // Comp-extent image (like a text/PNG layer) with only a
+        // small bright patch: an opaque-box bug would fill the
+        // corner, a real halo decays before reaching it.
+        let glowPatch = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1))
+            .cropped(to: CGRect(x: 150, y: 290, width: 60, height: 60))
+            .composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0))
+                .cropped(to: rect))
+        let glowOut = EffectEngine.apply(
+            JEEffect(type: "deepGlow", intensity: 1.2, secondary: 45),
+            to: glowPatch, localTime: 0.5, layerDuration: 2, compSize: compSize)
+        if let data = bytes(of: glowOut.cropped(to: rect),
+                            context: context, rect: rect), data.count >= 4 {
+            check("deepGlow keeps transparent corner clear (got \(data[0]),\(data[1]),\(data[2]),\(data[3]))",
+                  data[0] < 8 && data[1] < 8 && data[2] < 8 && data[3] < 8)
+        } else {
+            check("deepGlow keeps transparent corner clear", false)
         }
         // Premultiplied-leak family: color effects must not paint RGB
         // into transparent corners (invert/brightness/B&W boxes).
@@ -523,12 +550,12 @@ enum AESelfTest {
         let brightHalf = EffectEngine.apply(
             JEEffect(type: "brightnessContrast", intensity: 20, secondary: 100),
             to: halfRed, localTime: 0.5, layerDuration: 2, compSize: compSize)
-        check("brightness keeps partial alpha ~128",
+        check("brightness keeps partial alpha ~128 (got \(centerAlpha(brightHalf)))",
               abs(centerAlpha(brightHalf) - 128) <= 24)
         let chromaHalf = EffectEngine.apply(
             JEEffect(type: "chromaKey", intensity: 30, secondary: 120),
             to: halfRed, localTime: 0.5, layerDuration: 2, compSize: compSize)
-        check("chroma keeps partial alpha ~128",
+        check("chroma keeps partial alpha ~128 (got \(centerAlpha(chromaHalf)))",
               abs(centerAlpha(chromaHalf) - 128) <= 24)
         let strobeHalf = EffectEngine.apply(
             JEEffect(type: "strobe", intensity: 10, secondary: 80),
@@ -577,8 +604,13 @@ enum AESelfTest {
         let halfBlend = EffectEngine.blend(white, over: black,
                                            mode: "normal", opacity: 0.5)
         let hb = centerPixel(halfBlend)
-        check("half-opacity blend mid-grey",
-              hb[3] > 240 && hb[0] > 90 && hb[0] < 175
+        // Compositing is linear-light (production CIContext working
+        // space): 0.5 linear encodes to ~188 in sRGB bytes, not the
+        // gamma-space 128. Range excludes both no-op white (255)
+        // and double-applied opacity (~0.25 linear = ~137 is the
+        // floor case this guards, so keep the low bound above it).
+        check("half-opacity blend mid-grey (got \(hb))",
+              hb[3] > 240 && hb[0] > 160 && hb[0] < 215
                 && abs(hb[0] - hb[1]) <= 12 && abs(hb[1] - hb[2]) <= 12)
 
         // Inverted matte smaller than comp: base must show outside it.
@@ -702,8 +734,21 @@ enum AESelfTest {
 
     private static func bytes(of image: CIImage, context: CIContext,
                               rect: CGRect) -> [UInt8]? {
-        guard let cg = context.createCGImage(image, from: rect),
-              let data = cg.dataProvider?.data else { return nil }
-        return [UInt8](data as Data)
+        // Render into a fixed RGBA8 bitmap. Raw CGImage dataProvider
+        // bytes vary in row padding/format between the UIGraphics
+        // base image and CoreImage outputs, so count mismatch made
+        // every differs() check fail (69 selftest failures, run
+        // 51838842941) while identity checks passed only when the
+        // input image was returned untouched.
+        let w = Int(rect.width.rounded()), h = Int(rect.height.rounded())
+        guard w > 0, h > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        buffer.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            context.render(image, toBitmap: base, rowBytes: w * 4,
+                           bounds: rect, format: .RGBA8,
+                           colorSpace: CGColorSpaceCreateDeviceRGB())
+        }
+        return buffer
     }
 }
