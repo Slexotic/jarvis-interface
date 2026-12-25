@@ -431,7 +431,7 @@ struct TransformPanel: View {
                 .disabled(layer.locked)
             }
             if store.project.layers.contains(where: { $0.parentID == layer.id }) {
-                Text("Children rotate/scale around the comp centre — this layer's Anchor Point doesn't move their pivot here.")
+                Text("Children rotate/scale around the comp center — this layer's Anchor Point doesn't move their pivot here.")
                     .font(.caption2).foregroundColor(JETheme.textDim)
             }
             // Name counts once per render, not a full filter per
@@ -617,7 +617,7 @@ struct TransformPanel: View {
                         // Animator runs over first 1.2s: parked past
                         // it, switching looks dead (cycle 1213).
                         if v != "none",
-                           store.playhead > layer.start + 1.2
+                           store.playhead > layer.start + min(1.2, layer.duration)
                             || store.playhead < layer.start {
                             store.playhead = layer.start
                             store.statusMessage = "Text Animator — playhead moved to layer start"
@@ -634,8 +634,8 @@ struct TransformPanel: View {
             Group {
             if layer.textAnim != "none" {
                 Text(layer.text.contains("\n")
-                     ? "Animator runs over the first 1.2s — note: it lays text on one line, line breaks are ignored."
-                     : "Animator runs over the first 1.2s of the layer.")
+                     ? "Animator runs over the first \(String(format: "%.1f", min(1.2, layer.duration)))s — note: it lays text on one line, line breaks are ignored."
+                     : "Animator runs over the first \(String(format: "%.1f", min(1.2, layer.duration)))s of the layer.")
                     .font(.caption2).foregroundColor(JETheme.textDim)
             }
             if layer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -914,9 +914,9 @@ struct TransformPanel: View {
                 Spacer(minLength: 0)
                 Button {
                     numericText = p == .anchorX
-                        ? String(format: "%.0f", value * Double(store.project.width))
+                        ? String(format: "%.10g", value * Double(store.project.width))
                         : p == .anchorY
-                            ? String(format: "%.0f", value * Double(store.project.height))
+                            ? String(format: "%.10g", value * Double(store.project.height))
                             : String(format: "%.10g", value)
                     store.requestPause()
                     modalLayerID = store.selectedLayerID
@@ -1084,11 +1084,11 @@ struct TransformPanel: View {
                         .accessibilityLabel("\(p.label) keyframe at \(String(format: "%.2f", layer.start + kf.time)) seconds, \(kf.easing.displayName)")
                         .accessibilityHint("Tap to go to keyframe. Long-press to move or delete")
                         .contextMenu {
-                            Button("Linear") { store.setEasing(p, keyframeID: kf.id, easing: .linear, discrete: true) }
-                            Button("Easy Ease (F9)") { store.setEasing(p, keyframeID: kf.id, easing: .easyEase, discrete: true) }
-                            Button("Ease Out (slow start)") { store.setEasing(p, keyframeID: kf.id, easing: .easeIn, discrete: true) }
-                            Button("Ease In (slow end)") { store.setEasing(p, keyframeID: kf.id, easing: .easeOut, discrete: true) }
-                            Button("Hold") { store.setEasing(p, keyframeID: kf.id, easing: .hold, discrete: true) }
+                            Button(kf.easing.kind == "linear" ? "✓ Linear" : "Linear") { store.setEasing(p, keyframeID: kf.id, easing: .linear, discrete: true) }
+                            Button(kf.easing.kind == "easyEase" ? "✓ Easy Ease (F9)" : "Easy Ease (F9)") { store.setEasing(p, keyframeID: kf.id, easing: .easyEase, discrete: true) }
+                            Button(kf.easing.kind == "easeIn" ? "✓ Ease Out (slow start)" : "Ease Out (slow start)") { store.setEasing(p, keyframeID: kf.id, easing: .easeIn, discrete: true) }
+                            Button(kf.easing.kind == "easeOut" ? "✓ Ease In (slow end)" : "Ease In (slow end)") { store.setEasing(p, keyframeID: kf.id, easing: .easeOut, discrete: true) }
+                            Button(kf.easing.kind == "hold" ? "✓ Hold" : "Hold") { store.setEasing(p, keyframeID: kf.id, easing: .hold, discrete: true) }
                             Divider()
                             Button {
                                 store.moveKeyframeToPlayhead(key: p.rawValue, id: kf.id)
@@ -1674,8 +1674,10 @@ struct EffectControlsPanel: View {
                 store.statusMessage = "Checking LUT…"
                 let gen = UUID(); lutGeneration = gen
                 DispatchQueue.global(qos: .userInitiated).async { [store] in
-                    let text = try? String(contentsOf: storedURL, encoding: .utf8)
-                    let valid = text.map { CubeLUT.parse($0) != nil } ?? false
+                    let raw = try? Data(contentsOf: storedURL)
+                    let valid = raw.map {
+                        CubeLUT.parse(EffectEngine.decodeCubeText($0)) != nil
+                    } ?? false
                     DispatchQueue.main.async {
                         guard gen == lutGeneration else {
                             // Superseded by a newer import/remove.
@@ -2013,9 +2015,10 @@ struct EffectControlsPanel: View {
                                     y: (first.y + last.y) / 2))
                                 $0.mask?.points = pts
                             }
-                            store.statusMessage = "Point \(mask.points.count + 1) added on the closing edge — move its X/Y sliders to shape the mask"
+                            store.statusMessage = "Mask 1: point \(mask.points.count + 1) added on the closing edge — move its X/Y sliders to shape the mask"
                         }
                         .disabled(mask.points.count >= 64 || mask.points.isEmpty)
+                        .accessibilityLabel("Add point to mask 1")
                         Spacer()
                         Button("Remove Last Point", role: .destructive) {
                             store.updateSelectedDiscrete {
@@ -2025,6 +2028,7 @@ struct EffectControlsPanel: View {
                             }
                         }
                         .disabled(mask.points.count <= 3)
+                        .accessibilityLabel("Remove last point from mask 1")
                     }
                     .font(.subheadline)
                 }
@@ -2134,9 +2138,10 @@ struct EffectControlsPanel: View {
                                     x: (first.x + last.x) / 2,
                                     y: (first.y + last.y) / 2))
                             }
-                            store.statusMessage = "Point \(extra.points.count + 1) added on the closing edge — move its X/Y sliders to shape the mask"
+                            store.statusMessage = "Mask \(index + 2): point \(extra.points.count + 1) added on the closing edge — move its X/Y sliders to shape the mask"
                         }
                         .disabled(extra.points.count >= 64 || extra.points.isEmpty)
+                        .accessibilityLabel("Add point to mask \(index + 2)")
                         Spacer()
                         Button("Remove Last Point", role: .destructive) {
                             store.updateSelectedDiscrete {
@@ -2147,6 +2152,7 @@ struct EffectControlsPanel: View {
                             }
                         }
                         .disabled(extra.points.count <= 3)
+                        .accessibilityLabel("Remove last point from mask \(index + 2)")
                     }
                     .font(.subheadline)
                 }
@@ -2301,27 +2307,27 @@ struct EffectControlsPanel: View {
                         .accessibilityLabel("Go to \(label) keyframe at \(String(format: "%.2f", layer.start + kf.time)) seconds")
                         .accessibilityHint("Long press for easing or delete")
                         .contextMenu {
-                            Button("Linear") {
+                            Button(kf.easing.kind == "linear" ? "✓ Linear" : "Linear") {
                                 store.setEffectKeyframeEasing(
                                     effectID: effect.id, param: param,
                                     id: kf.id, easing: .linear)
                             }
-                            Button("Easy Ease") {
+                            Button(kf.easing.kind == "easyEase" ? "✓ Easy Ease" : "Easy Ease") {
                                 store.setEffectKeyframeEasing(
                                     effectID: effect.id, param: param,
                                     id: kf.id, easing: .easyEase)
                             }
-                            Button("Ease Out (slow start)") {
+                            Button(kf.easing.kind == "easeIn" ? "✓ Ease Out (slow start)" : "Ease Out (slow start)") {
                                 store.setEffectKeyframeEasing(
                                     effectID: effect.id, param: param,
                                     id: kf.id, easing: .easeIn)
                             }
-                            Button("Ease In (slow end)") {
+                            Button(kf.easing.kind == "easeOut" ? "✓ Ease In (slow end)" : "Ease In (slow end)") {
                                 store.setEffectKeyframeEasing(
                                     effectID: effect.id, param: param,
                                     id: kf.id, easing: .easeOut)
                             }
-                            Button("Hold") {
+                            Button(kf.easing.kind == "hold" ? "✓ Hold" : "Hold") {
                                 store.setEffectKeyframeEasing(
                                     effectID: effect.id, param: param,
                                     id: kf.id, easing: .hold)
@@ -2358,7 +2364,7 @@ struct EffectControlsPanel: View {
                     }))
                     .labelsHidden()
                     .tint(JETheme.accent)
-                    .accessibilityLabel("\(spec?.name ?? effect.type) enabled")
+                    .accessibilityLabel("Effect \(index + 1) \(spec?.name ?? effect.type) enabled")
                 VStack(alignment: .leading, spacing: 0) {
                     Text(spec?.name ?? effect.type).font(.subheadline.bold())
                         .lineLimit(2).truncationMode(.tail)
@@ -2379,7 +2385,7 @@ struct EffectControlsPanel: View {
                 } label: { Image(systemName: "arrow.up")
                     .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle()) }
                 .disabled(index == 0 || layer.locked)
-                .accessibilityLabel("Move \(spec?.name ?? effect.type) up")
+                .accessibilityLabel("Move effect \(index + 1) \(spec?.name ?? effect.type) up")
                 Button {
                     store.updateSelectedDiscrete { l in
                         guard let i = l.effects.firstIndex(where: { $0.id == effect.id }),
@@ -2390,13 +2396,13 @@ struct EffectControlsPanel: View {
                 } label: { Image(systemName: "arrow.down")
                     .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle()) }
                 .disabled(index >= layer.effects.count - 1 || layer.locked)
-                .accessibilityLabel("Move \(spec?.name ?? effect.type) down")
+                .accessibilityLabel("Move effect \(index + 1) \(spec?.name ?? effect.type) down")
                 Button(role: .destructive) {
                     store.deleteEffect(effectID: effect.id)
                 } label: { Image(systemName: "trash")
                     .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle()) }
                 .disabled(layer.locked)
-                .accessibilityLabel("Delete \(spec?.name ?? effect.type) effect")
+                .accessibilityLabel("Delete effect \(index + 1) \(spec?.name ?? effect.type)")
             }
             if effect.type == "lutFile" {
                 HStack {
@@ -2410,6 +2416,7 @@ struct EffectControlsPanel: View {
                     }
                     .disabled(!effect.enabled)
                     .opacity(effect.enabled ? 1 : 0.45)
+                    .accessibilityLabel("Effect \(index + 1) \(effect.fileName == nil ? "Import" : "Replace") .cube LUT")
                     if effect.fileName != nil {
                         Text("LUT loaded").font(.caption).foregroundColor(JETheme.textDim)
                         Button("Remove", role: .destructive) {
@@ -2515,7 +2522,7 @@ struct EffectControlsPanel: View {
                         store.requestPause()
                         numericEffectID = effect.id
                         numericEffectParam = "intensity"
-                        numericEffectLabel = "\(spec.name) \(spec.paramName)"
+                        numericEffectLabel = "Effect \(index + 1) \(spec.name) \(spec.paramName)"
                         numericEffectRange = spec.paramRange
                         numericEffectText = fxPrecise(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).intensity, spec.paramRange)
                     } label: {
@@ -2526,6 +2533,7 @@ struct EffectControlsPanel: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Enter effect \(index + 1) \(spec.name) \(spec.paramName) value")
+                    .accessibilityValue(fxFormat(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).intensity, spec.paramRange))
                 }
                 .disabled(!effect.enabled)
                 effectKeyframeChips(layer, effect, param: "intensity",
@@ -2602,7 +2610,7 @@ struct EffectControlsPanel: View {
                             store.requestPause()
                             numericEffectID = effect.id
                             numericEffectParam = "secondary"
-                            numericEffectLabel = "\(spec.name) \(secondaryName)"
+                            numericEffectLabel = "Effect \(index + 1) \(spec.name) \(secondaryName)"
                             numericEffectRange = spec.secondaryRange
                             numericEffectText = fxPrecise(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).secondary, spec.secondaryRange)
                         } label: {
@@ -2613,6 +2621,7 @@ struct EffectControlsPanel: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Enter effect \(index + 1) \(spec.name) \(secondaryName) value")
+                        .accessibilityValue(fxFormat(layer.evaluatedEffect(effect, atLocalTime: min(max(store.playhead - layer.start, 0), layer.duration)).secondary, spec.secondaryRange))
                     }
                     .disabled(!effect.enabled)
                     effectKeyframeChips(layer, effect, param: "secondary",
@@ -2752,7 +2761,12 @@ struct ProjectPanel: View {
                         Image(systemName: "music.note").foregroundColor(JETheme.accent)
                         Text(audio.name).lineLimit(1)
                         Spacer()
-                        Text(String(format: "%.1fs", audio.sourceDuration))
+                        Text(audio.trimStart + audio.trimEnd > 0.001
+                             ? String(format: "%.1fs of %.1fs",
+                                      max(0, audio.sourceDuration
+                                          - audio.trimStart - audio.trimEnd),
+                                      audio.sourceDuration)
+                             : String(format: "%.1fs", audio.sourceDuration))
                             .foregroundColor(JETheme.textDim)
                     }
                     HStack {
@@ -2774,7 +2788,7 @@ struct ProjectPanel: View {
                         Slider(value: Binding(
                             get: { store.project.audio?.trimStart ?? 0 },
                             set: { store.project.audio?.trimStart = $0 }),
-                               in: 0...max(0.01, audio.sourceDuration - audio.trimEnd - 0.5), onEditingChanged: { if !$0 { store.flushUndoStep() } })
+                               in: 0...max(0.01, audio.trimStart, audio.sourceDuration - audio.trimEnd - 0.5), onEditingChanged: { if !$0 { store.flushUndoStep() } })
                             .tint(JETheme.accent)
                     .accessibilityLabel("Song trim from start")
                     .accessibilityValue(String(format: "%.1f seconds trimmed from start", audio.trimStart))
@@ -2786,7 +2800,7 @@ struct ProjectPanel: View {
                         Slider(value: Binding(
                             get: { store.project.audio?.trimEnd ?? 0 },
                             set: { store.project.audio?.trimEnd = $0 }),
-                               in: 0...max(0.01, audio.sourceDuration - audio.trimStart - 0.5), onEditingChanged: { if !$0 { store.flushUndoStep() } })
+                               in: 0...max(0.01, audio.trimEnd, audio.sourceDuration - audio.trimStart - 0.5), onEditingChanged: { if !$0 { store.flushUndoStep() } })
                             .tint(JETheme.accent)
                     .accessibilityLabel("Song trim from end")
                     .accessibilityValue(String(format: "%.1f seconds trimmed from end", audio.trimEnd))
@@ -2850,6 +2864,7 @@ struct ProjectPanel: View {
                           || store.selectedLayer == nil
                           || store.selectedLayer?.locked == true
                           || store.selectedLayer?.enabled == false
+                          || store.selectedLayer?.kind == .adjustment
                           || (store.selectedLayer?.kind == .null
                               && !store.project.layers.contains {
                                   $0.parentID == store.selectedLayerID }))
@@ -2861,6 +2876,8 @@ struct ProjectPanel: View {
                      ? "Auto-Detect works now. Selected layer is locked — unlock it to convert."
                      : store.selectedLayer?.enabled == false
                      ? "Auto-Detect works now. Selected layer is hidden — Convert would not show."
+                     : store.selectedLayer?.kind == .adjustment
+                     ? "Auto-Detect works now. Convert needs a clip or a Null with children — Adjustment Layers don't take Scale keyframes."
                      : store.selectedLayer?.kind == .null
                         && !store.project.layers.contains {
                             $0.parentID == store.selectedLayerID }
@@ -2966,7 +2983,7 @@ struct ProjectPanel: View {
             }
             Section("Layers (front first — tap Edit above to drag-reorder)") {
                 if store.project.layers.isEmpty {
-                    Text("No layers yet — Import a clip, or add Text/Adjustment/Solid from the toolbar and Shape from Timeline → Add.")
+                    Text("No layers yet — Import a clip, add Text/Adjustment/Null from the toolbar, or Solid/Shape from Timeline → Add.")
                         .font(.caption).foregroundColor(JETheme.textDim)
                 }
                 ForEach(store.project.layers) { layer in

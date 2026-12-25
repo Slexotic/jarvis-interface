@@ -1033,6 +1033,9 @@ final class ProjectStore: ObservableObject {
     }
 
     func deleteAudio() {
+        guard project.audio != nil else {
+            statusMessage = "No song to delete"; return
+        }
         flushUndoStep()
         cancelAudioScans()
         audioImportToken += 1  // in-flight import must not resurrect
@@ -1041,6 +1044,7 @@ final class ProjectStore: ObservableObject {
             $0.kind == .video && $0.hasAudio == true && $0.muted }.count
         statusMessage = "Song removed — Undo restores"
             + (muted > 0 ? "; \(muted) clip(s) remain muted — unmute in Transform" : "")
+            + (project.beats.isEmpty ? "" : "; beat markers kept")
     }
 
     @discardableResult
@@ -1524,6 +1528,11 @@ final class ProjectStore: ObservableObject {
             statusMessage = "Nothing to move"
             return
         }
+        var simulated = project.layers
+        simulated.move(fromOffsets: from, toOffset: to)
+        guard simulated != project.layers else {
+            statusMessage = "Layer already there"; return
+        }
         flushPendingUndo()  // discrete op: own undo step
         let lo = min(from.min() ?? 0, to)
         let hi = max(from.max() ?? 0, to)
@@ -1537,8 +1546,6 @@ final class ProjectStore: ObservableObject {
         // Locked matted layers: refuse a reorder that rewires
         // their source, same as moveSelected/deleteLayer (the
         // range check above misses moves around the locked layer).
-        var simulated = project.layers
-        simulated.move(fromOffsets: from, toOffset: to)
         for (i, l) in simulated.enumerated()
         where l.locked && l.matteMode != "none" {
             let src = i > 0 ? simulated[i - 1].id.uuidString : ""
@@ -1714,12 +1721,15 @@ final class ProjectStore: ObservableObject {
     /// Retime a keyframe to the playhead (beat-sync move): value and
     /// easing ride along. Refuses to land on an existing keyframe.
     func moveKeyframeToPlayhead(key: String, id: UUID) {
-        flushPendingUndo()  // discrete op: own undo step
         guard let layer = selectedLayer else { return }
         if layer.locked { statusMessage = "Layer is locked"; return }
         let local = min(max(playhead - layer.start, 0), layer.duration)
         let track = layer.keyframes[key] ?? []
-        guard track.contains(where: { $0.id == id }) else { return }
+        guard let existing = track.first(where: { $0.id == id }) else { return }
+        guard abs(existing.time - local) >= 0.001 else {
+            statusMessage = "Keyframe is already at the playhead"; return
+        }
+        flushPendingUndo()  // discrete op: own undo step
         if track.contains(where: { $0.id != id && abs($0.time - local) < 0.001 }) {
             statusMessage = "A keyframe is already at the playhead — move the playhead first"
             return
@@ -1879,9 +1889,14 @@ final class ProjectStore: ObservableObject {
 
     @discardableResult
     func setEffectFile(effectID: UUID, fileName: String?) -> Bool {
-        guard let layer = selectedLayer, !layer.locked,
-              layer.effects.contains(where: { $0.id == effectID })
-        else {
+        guard let layer = selectedLayer else {
+            statusMessage = "Select a layer first"; return false
+        }
+        guard layer.effects.contains(where: { $0.id == effectID }) else {
+            statusMessage = "That effect is gone — reopen Effect Controls"
+            return false
+        }
+        guard !layer.locked else {
             statusMessage = "Layer is locked — unlock it to edit"
             return false
         }
@@ -2073,7 +2088,9 @@ final class ProjectStore: ObservableObject {
         guard let layer = selectedLayer, layer.kind == .video else {
             statusMessage = "Select a video clip to bake"; return
         }
-        guard let fileName = layer.mediaFileName else {
+        guard let fileName = layer.mediaFileName,
+              FileManager.default.fileExists(atPath: mediaURL(fileName).path)
+        else {
             statusMessage = "Clip file is missing — re-import it before baking"
             return
         }
@@ -2116,7 +2133,13 @@ final class ProjectStore: ObservableObject {
                                     fps: fps, mode: mode,
                                     progress: { p in
                                         DispatchQueue.main.async {
-                                            self?.bakeProgress = p.isFinite ? min(max(p, 0), 1) : 0
+                                            // Percent-gate: every publish
+                                            // invalidates the whole UI.
+                                            let v = p.isFinite ? min(max(p, 0), 1) : 0
+                                            if let self,
+                                               Int(v * 100) != Int(self.bakeProgress * 100) {
+                                                self.bakeProgress = v
+                                            }
                                         }
                                     },
                                     shouldCancel: { cancelFlag.isCancelled })
@@ -2203,8 +2226,11 @@ final class ProjectStore: ObservableObject {
         }
         let requested = bpm
         let bpm = min(max(bpm, 20), 400)
-        if bpm != requested {
-            statusMessage = "BPM clamped to \(Int(bpm)) (range 20–400)"
+        func bpmText(_ v: Double) -> String {
+            var t = String(format: "%.2f", v)
+            while t.hasSuffix("0") { t.removeLast() }
+            if t.hasSuffix(".") { t.removeLast() }
+            return t
         }
         let interval = 60.0 / bpm
         let start = min(project.beats.first ?? 0, project.duration)
@@ -2216,7 +2242,7 @@ final class ProjectStore: ObservableObject {
         }
         project.beats = beats
         let truncated = t <= project.duration
-        statusMessage = "Generated \(beats.count) beats at \(Int(bpm)) BPM"
+        statusMessage = "Generated \(beats.count) beats at \(bpmText(bpm)) BPM"
             + (bpm != requested ? " (clamped from \(String(format: "%.0f", min(requested, 1_000_000))))" : "")
             + (start > 0.01 ? " from \(String(format: "%.1f", start))s" : "")
             + (truncated ? " (limit reached — later beats not generated)" : "")
@@ -2502,6 +2528,11 @@ final class ProjectStore: ObservableObject {
             statusMessage = "Import a song first"
             return
         }
+        guard FileManager.default.fileExists(
+            atPath: mediaURL(audio.fileName).path) else {
+            statusMessage = "Song file is missing — re-import the song"
+            return
+        }
         detectingBeats = true
         let scanFlag = WaveformCancelFlag()
         beatScanFlag = scanFlag
@@ -2568,6 +2599,17 @@ final class ProjectStore: ObservableObject {
         }
         guard !layer.locked else {
             statusMessage = "Layer is locked"; return
+        }
+        // Adjustment render ignores transform scale: converting
+        // there was a silent visual no-op claimed as success.
+        guard layer.kind != .adjustment else {
+            statusMessage = "Select a clip (or a Null with children) to convert audio to Scale keyframes"
+            return
+        }
+        guard FileManager.default.fileExists(
+            atPath: mediaURL(audio.fileName).path) else {
+            statusMessage = "Song file is missing — re-import the song"
+            return
         }
         convertingAudio = true
         let scanFlag = WaveformCancelFlag()

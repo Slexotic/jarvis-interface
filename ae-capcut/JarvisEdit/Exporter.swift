@@ -340,8 +340,10 @@ final class Exporter: ObservableObject {
             lastTick = Date()
             // Publish only on real change: republishing the same value
             // 5x/sec churns every view observing the exporter.
-            if abs(Double(s.progress) - self.progress) > 0.001 {
-                self.progress = s.progress.isFinite ? min(max(Double(s.progress), 0), 1) : self.progress
+            let sp = s.progress.isFinite
+                ? min(max(Double(s.progress), 0), 1) : self.progress
+            if Int(sp * 100) != Int(self.progress * 100) {
+                self.progress = sp
             }
             if s.progress > self.lastProgress + 0.000001 {  // any progress resets: long comps move <0.001 per 120s legitimately
                 self.lastProgress = s.progress
@@ -386,22 +388,27 @@ final class Exporter: ObservableObject {
                 if self.timer === exportTimer { self.timer = nil }
                 self.isExporting = false
                 self.session = nil  // release composition/track buffers
+                let warningSuffix = exportWarnings.isEmpty ? ""
+                    : " — warnings: "
+                        + exportWarnings.joined(separator: "; ")
                 switch session.status {
                 case .completed:
-                    self.progress = 1
                     let outSize = (try? FileManager.default
                         .attributesOfItem(atPath: out.path))?[.size]
                         as? Int ?? 0
                     if outSize <= 0 {
+                        self.progress = min(self.progress, 0.99)
                         self.exportedURL = nil
-                        self.message = "Export failed — no video was written. Render again"
+                        self.message = "Export failed — no video was written. Render again" + warningSuffix
                         try? FileManager.default.removeItem(at: out)
                     } else if self.changedDuringExport {
                         // Project edited mid-render: this file is stale.
+                        self.progress = min(self.progress, 0.99)
                         self.exportedURL = nil
-                        self.message = "Project changed during render — render again for the current version"
+                        self.message = "Project changed during render — render again for the current version" + warningSuffix
                         try? FileManager.default.removeItem(at: out)
                     } else {
+                        self.progress = 1
                         self.exportedURL = out
                         self.message = exportWarnings.isEmpty
                             ? "Export complete — no watermark"
@@ -410,21 +417,25 @@ final class Exporter: ObservableObject {
                         Self.pruneOldExports(keeping: [out, self.savingURL].compactMap { $0 })
                     }
                 case .cancelled:
+                    self.progress = min(self.progress, 0.99)
                     try? FileManager.default.removeItem(at: out)
                     // Flag, not message substring: other paths may
                     // rewrite message before completion lands.
-                    self.message = self.stallCancelled
+                    self.message = (self.stallCancelled
                         ? "Export stalled and was cancelled"
                         : (self.backgroundCancelled
                             ? "Export cancelled — app was backgrounded too long"
                             : (self.changedDuringExport
                             ? "Render cancelled — project changed; render again"
-                            : "Export cancelled"))
+                            : "Export cancelled")))
+                        + warningSuffix
                 default:
+                    self.progress = min(self.progress, 0.99)
                     try? FileManager.default.removeItem(at: out)
-                    self.message = self.stallCancelled
+                    self.message = (self.stallCancelled
                         ? "Export stalled and was cancelled"
-                        : "Export failed: \(session.error?.localizedDescription ?? "unknown error")"
+                        : "Export failed: \(session.error?.localizedDescription ?? "unknown error")")
+                        + warningSuffix
                 }
             }
         }
@@ -537,16 +548,26 @@ extension Exporter {
         }
         // Count cap AND byte cap: five multi-GB renders could
         // fill the phone. Kept files always survive.
-        var keptCount = keep.count
-        var keptBytes: Int64 = 0
+        // Seed from kept files actually present (deduped): an
+        // older kept file must count before newer ones are tested.
+        let keptFiles = mp4s.filter { keep.contains($0) }
+        var keptCount = keptFiles.count
+        var keptBytes: Int64 = keptFiles.reduce(0) { sum, file in
+            sum + Int64((try? file.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
         for file in mp4s {
             let size = Int64((try? file.resourceValues(
                 forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-            if keep.contains(file) { keptBytes += size; continue }
-            keptCount += 1
-            keptBytes += size
-            if keptCount > maxKeep || keptBytes > 2_000_000_000 {
+            if keep.contains(file) { continue }
+            // Test before adding: deleted files must not consume
+            // count/byte budget for smaller later exports.
+            if keptCount + 1 > maxKeep
+                || keptBytes + size > 2_000_000_000 {
                 try? FileManager.default.removeItem(at: file)
+            } else {
+                keptCount += 1
+                keptBytes += size
             }
         }
     }

@@ -38,7 +38,7 @@ enum CompositionBuilder {
         // an unbounded/repeated read per rebuild spiked memory.
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         guard size <= 16_000_000,
-              let text = try? String(contentsOf: url, encoding: .utf8)
+              let raw = try? Data(contentsOf: url)
         else {
             lutValidLock.lock()
             if lutValidCache.count > 64, let k = lutValidCache.keys.first {
@@ -48,7 +48,9 @@ enum CompositionBuilder {
             lutValidLock.unlock()
             return false
         }
-        let ok = CubeLUT.parse(text) != nil
+        // Same decoder as render path (UTF-16/32, lossy Latin-1):
+        // strict UTF-8 here false-warned on LUTs that render fine.
+        let ok = CubeLUT.parse(EffectEngine.decodeCubeText(raw)) != nil
         lutValidLock.lock()
         if lutValidCache.count > 64, let k = lutValidCache.keys.first {
             lutValidCache.removeValue(forKey: k)
@@ -560,6 +562,10 @@ extension CompositionBuilder {
         return c
     }()
 
+    private static let stillContext = CIContext(options: [
+        .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
+        .cacheIntermediates: false])
+
     static func loadStillImage(url: URL, maxDimension: Int) -> CIImage? {
         let cap = min(max(256, maxDimension), 4096)
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
@@ -606,11 +612,19 @@ extension CompositionBuilder {
                 <= Double(max(16_000_000, cap * cap))
         else { return nil }
         let longest = max(img.extent.width, img.extent.height)
+        var scaled = img
         if longest > CGFloat(cap) {
             let s = CGFloat(cap) / longest
-            return img.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            scaled = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
         }
-        return img
+        // Materialize once: lazy CIImage passed probes then
+        // rendered transparent / re-decoded every frame.
+        let zeroed = scaled.transformed(by: CGAffineTransform(
+            translationX: -scaled.extent.origin.x,
+            y: -scaled.extent.origin.y))
+        guard let cg = stillContext.createCGImage(zeroed, from: zeroed.extent)
+        else { return nil }
+        return CIImage(cgImage: cg)
     }
 
     static func applyFades(_ params: AVMutableAudioMixInputParameters,
@@ -707,7 +721,7 @@ enum TextRenderer {
             .joined(separator: "|") as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let rendered = renderUncached(layer: layer, compSize: compSize)
-        if let rendered { cache.setObject(rendered, forKey: key, cost: rendered.width * rendered.height * 4) }
+        if let rendered { cache.setObject(rendered, forKey: key, cost: rendered.bytesPerRow * rendered.height) }
         return rendered
     }
 
@@ -799,7 +813,7 @@ enum TextRenderer {
                 x += widths[i]
             }
         }
-        if let cg = image.cgImage { animCache.setObject(cg, forKey: key, cost: cg.width * cg.height * 4) }
+        if let cg = image.cgImage { animCache.setObject(cg, forKey: key, cost: cg.bytesPerRow * cg.height) }
         return image.cgImage
     }
 
@@ -929,7 +943,7 @@ enum ShapeRenderer {
             }
             _ = ctx
         }
-        if let cg = image.cgImage { cache.setObject(cg, forKey: key, cost: cg.width * cg.height * 4) }
+        if let cg = image.cgImage { cache.setObject(cg, forKey: key, cost: cg.bytesPerRow * cg.height) }
         return image.cgImage
     }
 }
@@ -949,8 +963,13 @@ extension UIColor {
 // MARK: - Compositor
 
 final class JECompositor: NSObject, AVVideoCompositing {
-    private let ciContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB(), .cacheIntermediates: false])
-    private let rgbSpace = CGColorSpaceCreateDeviceRGB()
+    // Shared: AVFoundation makes a compositor per item and
+    // preview rebuilds churn items ~8x/s during drags; a fresh
+    // Metal-backed CIContext each time is pure waste (thread-safe).
+    private static let sharedContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB(), .cacheIntermediates: false])
+    private static let sharedRGBSpace = CGColorSpaceCreateDeviceRGB()
+    private var ciContext: CIContext { Self.sharedContext }
+    private var rgbSpace: CGColorSpace { Self.sharedRGBSpace }
     private let queue = DispatchQueue(label: "jarvisedit.compositor", qos: .userInitiated)
     private var generation = 0
     private let generationLock = NSLock()
@@ -1121,7 +1140,13 @@ final class JECompositor: NSObject, AVVideoCompositing {
             case .text:
                 if layer.textAnim != "none" {
                     let animDur = min(layer.duration, 1.2)
-                    let progress = animDur > 0 ? min(1, local / animDur) : 1
+                    // Short layers: frame-start sampling never
+                    // reached progress 1 on the last frame.
+                    let denom = animDur < 1.2
+                        ? max(animDur - 1.0 / Double(max(1, instruction.fps)),
+                              1.0 / Double(max(1, instruction.fps)))
+                        : animDur
+                    let progress = denom > 0 ? min(1, local / denom) : 1
                     if let cg = TextRenderer.renderAnimated(layer: layer,
                                                             compSize: compSize,
                                                             progress: progress) {
@@ -1353,7 +1378,11 @@ final class JECompositor: NSObject, AVVideoCompositing {
                 let local0 = min(max(time - matteLayer.start, 0),
                                  matteLayer.duration)
                 let animDur = min(matteLayer.duration, 1.2)
-                let progress = animDur > 0 ? min(1, local0 / animDur) : 1
+                let denom = animDur < 1.2
+                    ? max(animDur - 1.0 / Double(max(1, fps)),
+                          1.0 / Double(max(1, fps)))
+                    : animDur
+                let progress = denom > 0 ? min(1, local0 / denom) : 1
                 if let cg = TextRenderer.renderAnimated(
                     layer: matteLayer, compSize: compSize,
                     progress: progress) {

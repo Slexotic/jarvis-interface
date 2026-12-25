@@ -37,14 +37,14 @@ enum Waveform {
         // Validate duration BEFORE reading: invalid metadata must not
         // start a scan we then abandon without cancelling.
         let rawDuration = track.timeRange.duration.seconds
-        guard rawDuration.isFinite, rawDuration > 0,
-              rawDuration <= 86400 else { return [] }  // >24h: refuse, don't misalign
+        guard rawDuration.isFinite, rawDuration > 0 else { return [] }
         guard reader.startReading() else { return [] }
 
         // Stream into time buckets using the track duration: peaks stay
         // aligned for songs of any length and memory stays O(buckets),
         // not O(samples).
-        let duration = rawDuration  // no floor: sub-0.1s audio peaks must fill the buckets
+        // Clamp >24h to the import cap instead of refusing the scan.
+        let duration = min(rawDuration, 86400)
         var result = [Float](repeating: 0, count: buckets)
         var sampleIndex = 0
         var sampleRate = 44100.0
@@ -122,9 +122,18 @@ enum Waveform {
             let bufferStartSample = pts.isFinite
                 ? (pts - trackStart) * sampleRate
                 : Double(sampleIndex)
+            var cancelledInside = false
             data.withUnsafeBytes { raw in
                 let ptr = raw.bindMemory(to: Int16.self)
                 for i in stride(from: 0, to: count, by: strideStep) {
+                    // Huge single buffer: cancel must interrupt
+                    // the peak loop, not just the next buffer.
+                    if i % (strideStep * 200_000) == 0, i > 0,
+                       Task.isCancelled
+                        || cancelFlag?.isCancelled == true {
+                        cancelledInside = true
+                        break
+                    }
                     let ratio = (bufferStartSample + Double(i)) / totalSamples
                         * Double(buckets)
                     let bucket = Int(min(max(ratio.isFinite ? ratio : 0, 0),
@@ -133,14 +142,18 @@ enum Waveform {
                     if v > result[bucket] { result[bucket] = v }
                 }
             }
+            if cancelledInside { reader.cancelReading(); return [] }
             sampleIndex += count
             // Crafted file understating duration: stop near expected
             // end. PTS-based, not sample count: a rate above the old
             // 384k clamp hit the count stop at ~52% of the song and
             // returned half-empty peaks as "success".
             let pastEnd = pts.isFinite
-                ? (pts - trackStart) > duration * 1.05 + 1
-                : Double(sampleIndex) > duration * sampleRate * 1.05 + 44100
+                ? (pts - trackStart) > (rawDuration > 86400
+                    ? 86400 : duration * 1.05 + 1)
+                : Double(sampleIndex) > (rawDuration > 86400
+                    ? 86400 * sampleRate
+                    : duration * sampleRate * 1.05 + 44100)
             if pastEnd {
                 // Understated metadata: peaks cover the stated
                 // duration, which is what callers map over.

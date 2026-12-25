@@ -75,8 +75,10 @@ struct TimelinePanel: View {
                         }) { layer in
                             layerRow(layer, matteSourceIDs: matteSourceIDs)
                         }
-                        if hideShy, store.project.layers.contains(where: { $0.shy }) {
-                            Text("Shy layers hidden — tap Hide Shy to show them")
+                        if hideShy, store.project.layers.contains(where: {
+                            $0.shy && $0.id != store.selectedLayerID
+                        }) {
+                            Text("Shy layers hidden — tap Shy Hidden to show them")
                                 .font(.caption2).foregroundColor(JETheme.textDim)
                         }
                         if let audio = store.project.audio {
@@ -213,7 +215,8 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 Button {
                     hideShy.toggle()
                     store.statusMessage = hideShy
-                        ? (store.project.layers.contains { $0.shy }
+                        ? (store.project.layers.contains {
+                               $0.shy && $0.id != store.selectedLayerID }
                            ? "Hide Shy on — shy layers tucked away"
                            : "Hide Shy on — no shy layers yet (long-press a clip)")
                         : "Shy layers shown"
@@ -223,7 +226,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .foregroundColor(hideShy ? JETheme.accent : JETheme.textDim)
-                .accessibilityLabel(hideShy ? "Shy Hidden — hide shy layers" : "Hide Shy — hide shy layers")
+                .accessibilityLabel(hideShy ? "Shy Hidden — show shy layers" : "Hide Shy — hide shy layers")
                 .accessibilityValue(hideShy ? "On" : "Off")
                 Menu {
                     Section("At the playhead — park it on the cut first") {
@@ -424,8 +427,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         // Switches need >=280pt (3x44 + padding + name); below that
         // they overflowed under trim handles (cycle 1227). Badges
         // yield in the >=280 band where switches squeeze the name.
-        let showBadges = (width >= 240 && width < 280)
-            || (selected && width < 240)
+        let showBadges = width >= 240 || (selected && width < 240)
         // SOLO/MATTE/GUIDE explain the picture; never hide them on
         // selection (150-239pt band drops only SHY/FX OFF/speed).
         let showCriticalBadges = showBadges || selected || width >= 90
@@ -470,14 +472,14 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 // Selected clips get switches at narrower widths too:
                 // selection is when they're needed.
                 if width >= 280 {
-                Button { store.toggleEnabled(layer.id) } label: {
+                Button { audioSelected = false; store.toggleEnabled(layer.id) } label: {
                     Image(systemName: layer.enabled ? "eye.fill" : "eye.slash")
                         .font(.caption2)
                         .frame(width: 44, height: 46)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(layer.enabled ? "Hide \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Show \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
-                Button { store.toggleSolo(layer.id) } label: {
+                Button { audioSelected = false; store.toggleSolo(layer.id) } label: {
                     Text("S").font(.caption2.bold())
                         .frame(width: 44, height: 46)
                         .contentShape(Rectangle())
@@ -485,7 +487,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
                 .accessibilityLabel("Solo \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
                 .accessibilityValue(layer.solo ? "Soloed" : "Not soloed")
-                Button { store.toggleLocked(layer.id) } label: {
+                Button { audioSelected = false; store.toggleLocked(layer.id) } label: {
                     Image(systemName: layer.locked ? "lock.fill" : "lock.open")
                         .font(.caption2)
                         .frame(width: 44, height: 46)
@@ -502,7 +504,9 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(selected ? Color.white : Color.white.opacity(0.15),
+                    .stroke(selected && !audioSelected ? JETheme.accent
+                            : selected ? JETheme.accent.opacity(0.4)
+                            : Color.white.opacity(0.15),
                             lineWidth: selected ? 2.5 : 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -511,7 +515,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             .gesture(moveGesture(layer))
             .onTapGesture {
                 store.selectedLayerID = layer.id; audioSelected = false
-                store.statusMessage = "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
+                store.statusMessage = layer.kind == .video
+                    ? "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
+                    : layer.kind == .null
+                    ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
+                    : "\(layer.name) selected — Split above · filters in Effects tab"
             }
             // Short clips have no room for eye/Solo/lock switches:
             // long-press reaches them at any width.
@@ -705,7 +713,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         .accessibilityElement(children: .contain)
         .accessibilityLabel((audio.start >= store.project.duration
             ? "Song \(audio.name), starts past the composition end — not heard in preview or export"
-            : "Song \(audio.name), starts \(String(format: "%.1f", audio.start)) seconds, \(String(format: "%.1f", dur)) seconds long")
+            : "Song \(audio.name), starts \(String(format: "%.1f", audio.start)) seconds, \(String(format: "%.1f", dur)) seconds long"
+                + (audio.sourceDuration - audio.trimStart - audio.trimEnd
+                   > store.project.duration - audio.start + 0.01
+                   ? ", continues past the composition end — only \(String(format: "%.1f", dur)) seconds heard"
+                   : ""))
             + (waveformFailedStamp == waveformStamp ? ", waveform unavailable" : ""))
         .accessibilityHint("Swipe up or down to move in time; Delete in the toolbar removes it")
         .accessibilityAction {
@@ -814,7 +826,10 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             .accessibilityElement()
             .accessibilityLabel(left ? "Trim start of \(layer.name)"
                                      : "Trim end of \(layer.name)")
-            .accessibilityValue(String(format: "%.1f seconds", layer.duration))
+            .accessibilityValue(left
+                ? String(format: "starts %.1f seconds", layer.start)
+                : String(format: "%.1f seconds long", layer.duration))
+            .accessibilityHint("Swipe up or down to trim")
             .accessibilityAdjustableAction { direction in
                 guard !layer.locked else {
                     store.statusMessage = "Layer is locked — unlock it to trim"
@@ -848,6 +863,10 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         l.duration = newDuration
                     }
                 }
+            }
+            .onTapGesture {
+                store.selectedLayerID = layer.id; audioSelected = false
+                store.statusMessage = "\(layer.name) selected — drag the edge to trim"
             }
             .gesture(
                 DragGesture(minimumDistance: 2)
@@ -908,7 +927,21 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                             }
                         }
                     }
-                    .onEnded { _ in dragOrigins[layer.id] = nil; dragKeyframeOrigins[layer.id] = nil; dragRemapOrigins[layer.id] = nil; store.flushUndoStep() }
+                    .onEnded { _ in
+                        if let o = dragOrigins[layer.id],
+                           let now = store.project.layers.first(
+                               where: { $0.id == layer.id }),
+                           abs(now.duration - o.duration) > 0.01
+                            || abs(now.start - o.start) > 0.01 {
+                            store.statusMessage = String(
+                                format: "Trimmed to %.2fs, starts %.2fs — Undo restores",
+                                now.duration, now.start)
+                        }
+                        dragOrigins[layer.id] = nil
+                        dragKeyframeOrigins[layer.id] = nil
+                        dragRemapOrigins[layer.id] = nil
+                        store.flushUndoStep()
+                    }
             )
     }
 }
