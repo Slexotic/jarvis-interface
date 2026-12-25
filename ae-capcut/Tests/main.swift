@@ -1150,7 +1150,7 @@ check("still cap no overflow", hostile.stillImageMaxDimension == 4096)
 hostile.fixedDuration = 1e9
 check("duration clamped", hostile.duration == 3600)
 check("range hostile comp",
-      TransformProperty.positionX.range(compSize: CGSize(width: -5, height: .nan))
+      TransformProperty.positionX.range(compSize: CGSize(width: -5, height: CGFloat.nan))
         == TransformProperty.positionX.range)
 var loopInfLayer = JELayer(name: "Loop", kind: .solid)
 loopInfLayer.loopMode = "cycle"
