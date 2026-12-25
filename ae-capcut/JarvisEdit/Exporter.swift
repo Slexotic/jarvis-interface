@@ -471,7 +471,7 @@ final class Exporter: ObservableObject {
                         self?.savingURL = nil
                         self?.isSavingToPhotos = false
                     }
-                    self?.message = "Photos permission denied"
+                    self?.message = "Photos permission denied — allow in Settings > Privacy > Photos, or use Share / Save to Files"
                 }
                 return
             }

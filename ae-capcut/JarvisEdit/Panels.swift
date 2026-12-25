@@ -433,8 +433,11 @@ struct TransformPanel: View {
             }
             // Name counts once per render, not a full filter per
             // candidate (O(n^2) on the playhead-tick path).
-            var nameCounts: [String: Int] = [:]
-            for l in store.project.layers { nameCounts[l.name, default: 0] += 1 }
+            // reduce, not var+for: for-in needs buildArray, which
+            // ViewBuilder lacks (verified compile error, cycle 1223).
+            let nameCounts = store.project.layers.reduce(into: [String: Int]()) {
+                $0[$1.name, default: 0] += 1
+            }
             HStack {
                 Text("Parent").foregroundColor(JETheme.textDim)
                 Spacer()
@@ -1455,7 +1458,7 @@ struct EffectControlsPanel: View {
                     HStack {
                         Image(systemName: layer.kind.icon).foregroundColor(JETheme.accent)
                             .accessibilityHidden(true)
-                        Text(layer.name).font(.headline)
+                        Text(layer.name).font(.headline).lineLimit(2)
                         Spacer()
                         Text(layer.kind.label)
                             .font(.caption)
@@ -2926,7 +2929,7 @@ struct ProjectPanel: View {
                     Spacer()
                     Button("Add") { store.addMarkerAtPlayhead() }
                         .accessibilityLabel("Add composition marker at playhead")
-                    Button("Delete nearest", role: .destructive) {
+                    Button("Delete", role: .destructive) {
                         store.deleteMarkerNearestPlayhead()
                     }
                     .disabled(store.project.markers.isEmpty)
@@ -2938,9 +2941,9 @@ struct ProjectPanel: View {
                 .buttonStyle(.borderless)
                 .frame(minHeight: 44)
                 HStack {
-                    Button("Set Work Area Start (B)") { store.setWorkAreaStart() }
+                    Button("Set Start (B)") { store.setWorkAreaStart() }
                     Spacer()
-                    Button("Set Work Area End (N)") { store.setWorkAreaEnd() }
+                    Button("Set End (N)") { store.setWorkAreaEnd() }
                 }
                 .buttonStyle(.borderless)
                 .frame(minHeight: 44)

@@ -1134,7 +1134,7 @@ final class ProjectStore: ObservableObject {
         project.layers.insert(layer, at: 0)
         selectedLayerID = layer.id
         panelRequest = "Transform"
-        statusMessage = "Text layer added — type your text below" + compExtensionNote(oldDuration: oldDuration, layer: layer) + matteNote
+        statusMessage = "Text layer added (\(String(format: "%.1f", layer.duration))s — drag its edges in Timeline to extend) — type your text below" + compExtensionNote(oldDuration: oldDuration, layer: layer) + matteNote
     }
 
     func addAdjustmentLayer() {
@@ -2361,7 +2361,7 @@ final class ProjectStore: ObservableObject {
         if !project.markers.contains(where: { abs($0 - playhead) < 0.03 }) {
             project.markers.append(playhead)
             project.markers.sort()
-            statusMessage = "Marker added"
+            statusMessage = "Marker added (note only — Add Beat marks song beats for Beat-jump/snap)"
         } else {
             statusMessage = "Marker already there"
         }

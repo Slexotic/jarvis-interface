@@ -75,7 +75,9 @@ enum EffectEngine {
         case "levels":
             if effect.intensity == 0 && effect.secondary == 1 { return image }
         case "posterize":
-            if effect.intensity <= 0.5 { return image }
+            // <1.5 rounds to <2 levels: identity, not harshest
+            // 2-level pop at 0.51 (cycle 1229).
+            if effect.intensity < 1.5 { return image }
         case "mosaic":
             if effect.intensity <= 1 { return image }
         case "kaleidoscope":

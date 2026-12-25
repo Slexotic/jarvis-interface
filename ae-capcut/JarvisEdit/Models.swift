@@ -1653,8 +1653,18 @@ extension JEProject {
         fps = [24, 30, 60].contains(fps) ? fps : 30
         // 16000: detection over a 3600s comp can legitimately
         // produce ~15000 beats; 10000 silently dropped the tail.
-        beats = Array(beats.filter { $0.isFinite && $0 >= 0 && $0 <= 3600 }.sorted().prefix(16000))
-        markers = Array(markers.filter { $0.isFinite && $0 >= 0 && $0 <= 3600 }.sorted().prefix(1000))
+        // Dedupe within 0.1ms: duplicates skew Every-2nd thinning.
+        func deduped(_ xs: [Double], cap: Int) -> [Double] {
+            var out: [Double] = []
+            for x in xs.filter({ $0.isFinite && $0 >= 0 && $0 <= 3600 }).sorted() {
+                if let last = out.last, x - last <= 0.0001 { continue }
+                out.append(x)
+                if out.count >= cap { break }
+            }
+            return out
+        }
+        beats = deduped(beats, cap: 16000)
+        markers = deduped(markers, cap: 1000)
         layers = Array(layers.prefix(500))
         var seenIDs = Set<UUID>()
         for i in layers.indices {
@@ -1723,6 +1733,11 @@ extension JEProject {
                                        ? a.sourceDuration : 0, 0), 86400)
             a.trimStart = min(max(a.trimStart.isFinite ? a.trimStart : 0, 0), 86400)
             a.trimEnd = min(max(a.trimEnd.isFinite ? a.trimEnd : 0, 0), 86400)
+            // Trims must fit inside the song (cycle 1230).
+            if a.sourceDuration > 0 {
+                a.trimStart = min(a.trimStart, a.sourceDuration)
+                a.trimEnd = min(a.trimEnd, a.sourceDuration - a.trimStart)
+            }
             a.start = min(max(a.start.isFinite ? a.start : 0, 0), 3600)
             a.volume = min(max(a.volume.isFinite ? a.volume : 1, 0), 1)
             a.fadeIn = min(max(a.fadeIn.isFinite ? a.fadeIn : 0, 0), 30)

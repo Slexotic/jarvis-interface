@@ -421,8 +421,11 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                           matteSourceIDs: Set<UUID>) -> some View {
         let selected = store.selectedLayerID == layer.id
         let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Badges yield when switches (selected, >=150pt) squeeze the name.
-        let showBadges = width >= 240 || (selected && width < 150)
+        // Switches need >=280pt (3x44 + padding + name); below that
+        // they overflowed under trim handles (cycle 1227). Badges
+        // yield in the >=280 band where switches squeeze the name.
+        let showBadges = (width >= 240 && width < 280)
+            || (selected && width < 240)
         // SOLO/MATTE/GUIDE explain the picture; never hide them on
         // selection (150-239pt band drops only SHY/FX OFF/speed).
         let showCriticalBadges = showBadges || selected || width >= 90
@@ -466,7 +469,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 Spacer(minLength: 0)
                 // Selected clips get switches at narrower widths too:
                 // selection is when they're needed.
-                if width >= 240 || (selected && width >= 150) {
+                if width >= 280 {
                 Button { store.toggleEnabled(layer.id) } label: {
                     Image(systemName: layer.enabled ? "eye.fill" : "eye.slash")
                         .font(.caption2)

@@ -630,8 +630,8 @@ do {
     check("loopOut cycle repeats",
           abs(loop.keyframedValue(key: "opacity", fallback: 0,
                                   atLocalTime: 2.5) - 5) < 0.001)
-    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
-                 JEKeyframe(time: 2, value: 1, easing: .linear)]
+    let remap = [JEKeyframe(time: 0, value: 0),
+                 JEKeyframe(time: 2, value: 1)]
     check("time-remap speed is slope",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 1)
               - 0.5) < 0.01)
@@ -644,7 +644,7 @@ do {
 // Cycle 109: non-finite pure-logic guards + speed at t=0
 do {
     check("remap NaN progress safe", TimeRemapCurve.mapped(mode: "reverse", p: .nan) == 1)
-    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear), JEKeyframe(time: 2, value: 1, easing: .linear)]
+    let remap = [JEKeyframe(time: 0, value: 0), JEKeyframe(time: 2, value: 1)]
     check("remap speed at zero not halved",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 0) - 0.5) < 0.01)
     check("remap speed NaN safe", TimeRemapMapping.speed(keyframes: remap, local: .nan) == 0)
@@ -1150,7 +1150,7 @@ check("still cap no overflow", hostile.stillImageMaxDimension == 4096)
 hostile.fixedDuration = 1e9
 check("duration clamped", hostile.duration == 3600)
 check("range hostile comp",
-      TransformProperty.positionX.range(compSize: CGSize(width: -5, height: CGFloat.nan))
+      TransformProperty.positionX.range(compSize: CGSize(width: -5, height: .nan))
         == TransformProperty.positionX.range)
 var loopInfLayer = JELayer(name: "Loop", kind: .solid)
 loopInfLayer.loopMode = "cycle"
@@ -1253,10 +1253,10 @@ check("cube rejects 4-component lines",
 check("export name dot-space-dot",
       ExportNaming.safeFileName("x. .") == "x")
 do {
-    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
-                 JEKeyframe(time: 1, value: 3, easing: .linear),
-                 JEKeyframe(time: 2, value: 3.4, easing: .linear),
-                 JEKeyframe(time: 3, value: 5.4, easing: .linear)]
+    let remap = [JEKeyframe(time: 0, value: 0),
+                 JEKeyframe(time: 1, value: 3),
+                 JEKeyframe(time: 2, value: 3.4),
+                 JEKeyframe(time: 3, value: 5.4)]
     check("remap speed at last kf",
           approx(TimeRemapMapping.speed(keyframes: remap, local: 3), 2, 0.05))
 }
@@ -1557,8 +1557,10 @@ check("beat detection quiet song relative floors", {
     for beat in stride(from: 50, to: 1000, by: 50) { peaks[beat] = 0.0095 }
     let b = BeatDetection.beats(fromPeaks: peaks, duration: 10)
     var silent = [Float](repeating: 0, count: 1000)
-    for beat in stride(from: 50, to: 1000, by: 50) { silent[beat] = 0.001 }
-    return b.count >= 15
+    // 0.0009, not 0.001: Float(0.001) > 0.001 passes the silence
+    // guard and yields 19 beats (traced, cycle 1226).
+    for beat in stride(from: 50, to: 1000, by: 50) { silent[beat] = 0.0009 }
+    return b.count == 19
         && BeatDetection.beats(fromPeaks: silent, duration: 10).isEmpty
 }())
 check("remap speed at kink is outgoing segment", {
@@ -1664,6 +1666,52 @@ check("easing controls clamped in apply", {
     return [0.1, 0.3, 0.5, 0.7, 0.9].allSatisfy {
         approx(wild.apply($0), clamped.apply($0), 0.0001)
     }
+}())
+check("search query caps", {
+    guard let glow = EffectCatalog.spec("glow") else { return false }
+    return EffectCatalog.matches(glow, query:
+               String(repeating: "glow ", count: 40) + "zzzqqq")
+        && !EffectCatalog.matches(glow, query: "glow zzzqqq")
+        && EffectCatalog.matches(glow, query:
+               "glow glow glow glow glow glow glow glow zzzqqq")
+        && !EffectCatalog.matches(glow, query:
+               "glow glow glow glow glow glow glow zzzqqq")
+}())
+check("beats/markers over 3600 dropped not clamped", {
+    var p = JEProject()
+    p.beats = [3600, 3600.01, 90000, 1]; p.markers = [7200, 2]
+    p.sanitize()
+    return p.beats == [1, 3600] && p.markers == [2]
+}())
+check("kf/remap negative time floor -3600", {
+    var l = JELayer(name: "H", kind: .video)
+    l.keyframes["opacity"] = [JEKeyframe(time: -10000, value: 50)]
+    l.timeRemapKeyframes = [JEKeyframe(time: -10000, value: 5)]
+    l.audioFadeIn = 45; l.audioFadeOut = -1
+    l.sanitize()
+    return l.keyframes["opacity"]?.first?.time == -3600
+        && l.timeRemapKeyframes.first?.time == -3600
+        && l.audioFadeIn == 30 && l.audioFadeOut == 0
+}())
+check("duration edge branches", {
+    var p = JEProject()
+    var inf = JELayer(name: "I", kind: .video)
+    inf.start = 0; inf.duration = .infinity
+    p.layers = [inf]
+    p.audio = JEAudio(fileName: "s.mp3", name: "S", sourceDuration: 10)
+    let infFallsToAudio = approx(p.duration, 10)
+    var short = JELayer(name: "S", kind: .video); short.duration = 1.5
+    p.layers = [short]
+    let songNoExtend = approx(p.duration, 1.5)
+    p.fixedDuration = 0
+    let fixedZeroIgnored = approx(p.duration, 1.5)
+    p.layers = []; p.audio?.start = .infinity
+    return infFallsToAudio && songNoExtend && fixedZeroIgnored
+        && approx(p.duration, 3)
+}())
+check("search empty query matches all", {
+    EffectCatalog.all.allSatisfy { EffectCatalog.matches($0, query: "") }
+        && EffectCatalog.all.allSatisfy { EffectCatalog.matches($0, query: "effects") }
 }())
 check("test count pinned", checkCount >= 365)
 
