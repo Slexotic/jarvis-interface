@@ -82,6 +82,7 @@ struct ContentView: View {
     @EnvironmentObject var store: ProjectStore
     @StateObject private var exporter = Exporter()
     @State private var activeTool: CapTool? = nil
+    @State private var pendingImport: String? = nil  // "photos" | "files" 
     @State private var player = AVPlayer()
     @State private var isPlaying = false
     @State private var timeObserver: Any? = nil
@@ -108,6 +109,17 @@ struct ContentView: View {
                           seek: { seek(to: $0) })
                 .frame(height: 238)
             toolRow
+        }
+        .overlay(alignment: .bottom) {
+            if !store.statusMessage.isEmpty {
+                Text(store.statusMessage)
+                    .font(.caption)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color.white.opacity(0.14))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 84)
+                    .allowsHitTesting(false)
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .foregroundColor(.white)
@@ -148,10 +160,16 @@ struct ContentView: View {
             ExportView(exporter: exporter)
                 .environmentObject(store)
         }
-        .sheet(item: $activeTool) { tool in
+        .sheet(item: $activeTool, onDismiss: {
+            // Present pickers only after the sheet fully dismisses,
+            // otherwise UIKit drops the presentation (dead import buttons).
+            if pendingImport == "photos" { showPhotoPicker = true }
+            if pendingImport == "files" { showFileImporter = true }
+            pendingImport = nil
+        }) { tool in
             toolSheet(tool)
                 .environmentObject(store)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.height(360), .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -181,14 +199,6 @@ struct ContentView: View {
                     .lineLimit(1)
             }
             Spacer()
-            if !store.statusMessage.isEmpty {
-                Text(store.statusMessage)
-                    .font(.caption2)
-                    .foregroundColor(JETheme.textDim)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 110, alignment: .trailing)
-            }
             Button { showGuides.toggle() } label: {
                 Image(systemName: "grid")
                     .foregroundColor(showGuides ? JETheme.accent : .white)
@@ -262,12 +272,12 @@ struct ContentView: View {
                     .onEnded { _ in dragStart = nil }
             )
         }
-        .frame(height: 308)
+        .frame(minHeight: 280, maxHeight: .infinity)
     }
 
     // MARK: Transport (simple, CapCut-style)
     private var transport: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 13) {
             Text(timeString(store.playhead))
                 .font(.caption.monospacedDigit())
             Button { jumpBeat(next: false) } label: {
@@ -287,6 +297,13 @@ struct ContentView: View {
             Button { jumpBeat(next: true) } label: {
                 Image(systemName: "chevron.right.to.line")
             }
+            Button {
+                store.statusMessage = store.addBeatAtPlayhead()
+                    ? "Beat marker added" : "Beat marker already there"
+            } label: {
+                Image(systemName: "metronome")
+            }
+            .accessibilityLabel("Add Beat Marker")
             Button { loopPlayback.toggle() } label: {
                 Image(systemName: "repeat")
                     .foregroundColor(loopPlayback ? JETheme.accent : JETheme.textDim)
@@ -310,7 +327,7 @@ struct ContentView: View {
         let sec = (totalFrames / fps) % 60
         let m = (totalFrames / (fps * 60)) % 60
         let h = totalFrames / (fps * 3600)
-        return String(format: "%d:%02d:%02d:%02d", h, m, sec, f)
+        return String(format: "%d:%02d:%02d", m + h * 60, sec, f)
     }
 
     private func stepFrame(_ direction: Int) {
@@ -345,7 +362,7 @@ struct ContentView: View {
                             Text(tool.rawValue)
                                 .font(.caption2)
                         }
-                        .frame(width: 64)
+                        .frame(width: 57)
                         .padding(.vertical, 10)
                         .foregroundColor(.white)
                     }
@@ -362,7 +379,7 @@ struct ContentView: View {
                             .font(.caption2)
                             .foregroundColor(JETheme.accent)
                     }
-                    .frame(width: 64)
+                    .frame(width: 57)
                     .padding(.vertical, 10)
                 }
             }
@@ -378,9 +395,17 @@ struct ContentView: View {
     @ViewBuilder
     private func toolSheet(_ tool: CapTool) -> some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 14) {
                 Text(tool.rawValue).font(.headline)
                 Spacer()
+                Text(timeString(store.playhead))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(JETheme.textDim)
+                Button { togglePlay() } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18))
+                }
+                .accessibilityLabel(isPlaying ? "Pause" : "Play")
                 Button("Done") { activeTool = nil }
                     .font(.subheadline.bold())
                     .foregroundColor(JETheme.accent)
@@ -389,11 +414,39 @@ struct ContentView: View {
             .padding(.vertical, 12)
             Divider().background(Color.white.opacity(0.12))
             switch tool {
-            case .edit, .keyframe:
-                // Transform, stopwatch keyframes, graph editor, speed,
-                // time remapping, text/solid controls, parenting, switches.
+            case .edit:
+                VStack(spacing: 0) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            overlayButton("Split", "scissors") {
+                                store.splitSelectedAtPlayhead()
+                            }
+                            overlayButton("Duplicate", "plus.square.on.square") {
+                                store.duplicateSelected()
+                            }
+                            overlayButton("Front", "arrow.up") {
+                                store.moveSelected(front: true)
+                            }
+                            overlayButton("Back", "arrow.down") {
+                                store.moveSelected(front: false)
+                            }
+                            overlayButton("Delete", "trash") {
+                                store.deleteSelected()
+                            }
+                        }
+                        .padding(12)
+                    }
+                    TransformPanel()
+                }
+            case .keyframe:
+                // Transform stopwatches, graph editor, keyframe chips.
                 TransformPanel()
-            case .effects, .adjust:
+            case .adjust:
+                VStack(spacing: 0) {
+                    AdjustSliders()
+                    EffectControlsPanel()
+                }
+            case .effects:
                 // Effect stack + blend mode + mask.
                 EffectControlsPanel()
             case .text:
@@ -417,12 +470,12 @@ struct ContentView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             overlayButton("Video / Photo", "photo.on.rectangle") {
+                                pendingImport = "photos"
                                 activeTool = nil
-                                showPhotoPicker = true
                             }
                             overlayButton("From Files", "folder") {
+                                pendingImport = "files"
                                 activeTool = nil
-                                showFileImporter = true
                             }
                             overlayButton("Adjustment", "circle.lefthalf.filled") {
                                 store.addAdjustmentLayer()
@@ -439,19 +492,27 @@ struct ContentView: View {
                         }
                         .padding(14)
                     }
-                    ProjectPanel(onImportVideo: { showPhotoPicker = true },
-                                 onImportFile: { showFileImporter = true })
+                    ProjectPanel(onImportVideo: {
+                                     pendingImport = "photos"; activeTool = nil
+                                 },
+                                 onImportFile: {
+                                     pendingImport = "files"; activeTool = nil
+                                 })
                 }
             case .audio:
                 AudioSheet(onImportFile: {
+                    pendingImport = "files"
                     activeTool = nil
-                    showFileImporter = true
                 })
             case .beat:
                 BeatSheet(seek: { seek(to: $0) })
             case .project:
-                ProjectPanel(onImportVideo: { showPhotoPicker = true },
-                             onImportFile: { showFileImporter = true })
+                ProjectPanel(onImportVideo: {
+                                 pendingImport = "photos"; activeTool = nil
+                             },
+                             onImportFile: {
+                                 pendingImport = "files"; activeTool = nil
+                             })
             }
         }
         .background(JETheme.background.ignoresSafeArea())
@@ -607,6 +668,56 @@ struct ContentView: View {
                 await store.addVideoLayer(fileName: stored,
                                           displayName: url.deletingPathExtension().lastPathComponent)
             }
+        }
+    }
+}
+
+
+// MARK: - Adjust sliders (direct brightness/contrast/saturation)
+
+struct AdjustSliders: View {
+    @EnvironmentObject var store: ProjectStore
+
+    var body: some View {
+        if let layer = store.selectedLayer, layer.kind != .null {
+            VStack(spacing: 10) {
+                adjustSlider("Brightness", type: "brightnessContrast",
+                             param: "intensity", range: -100...100, layer: layer)
+                adjustSlider("Contrast", type: "brightnessContrast",
+                             param: "secondary", range: 0...200, layer: layer)
+                adjustSlider("Saturation", type: "hueSaturation",
+                             param: "secondary", range: 0...300, layer: layer)
+            }
+            .padding(14)
+        }
+    }
+
+    private func adjustSlider(_ title: String, type: String, param: String,
+                              range: ClosedRange<Double>, layer: JELayer) -> some View {
+        let effect = layer.effects.first { $0.type == type }
+        let fallback: Double = param == "intensity" ? 0 : 100
+        let current = effect.map {
+            param == "intensity" ? $0.intensity : $0.secondary
+        } ?? fallback
+        return HStack {
+            Text(title).font(.subheadline)
+                .frame(width: 92, alignment: .leading)
+            Slider(value: Binding(
+                get: { current },
+                set: { v in
+                    if let effect {
+                        store.setEffectValue(effectID: effect.id, param: param, v)
+                    } else {
+                        store.addEffect(type: type)
+                        if let created = store.selectedLayer?.effects.last {
+                            store.setEffectValue(effectID: created.id, param: param, v)
+                        }
+                    }
+                }), in: range)
+                .tint(JETheme.accent)
+            Text(String(format: "%.0f", current))
+                .font(.caption.monospacedDigit())
+                .frame(width: 38, alignment: .trailing)
         }
     }
 }
