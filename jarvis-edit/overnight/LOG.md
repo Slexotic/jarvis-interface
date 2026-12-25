@@ -3159,3 +3159,4 @@ Deferred: restore validate-first, matte source visible warning, preset sample wa
 - 1338. LUT row caption from lutParseable: loaded / unreadable / missing, orange when bad.
 - Deferred from sweep: adjustment-no-effect banner, Null eye/guide signpost, opacity-0 banner, missing-media panel captions, trim-at-limit status, secondary-at-identity caption, disabled-reason hints bundle.
 - 1339. CI run 51811303421 both jobs cancelled (runner capacity, never compiled). Run 51812890940 (4ae203d) build26 failed: Tests/main.swift:1153 ambiguous .nan in CGSize — fixed to CGFloat.nan. Re-push incl 1336-1338.
+- 1340. CI 51817565587 build26 unit tests: 4 fails — remap speed tests assumed linear but JEKeyframe default easing is easyEase (tests now pass .linear); evaluated clamps expected positionX 0, intentional NaN fallback is comp-center 540 (test updated).

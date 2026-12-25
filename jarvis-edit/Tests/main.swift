@@ -630,8 +630,8 @@ do {
     check("loopOut cycle repeats",
           abs(loop.keyframedValue(key: "opacity", fallback: 0,
                                   atLocalTime: 2.5) - 5) < 0.001)
-    let remap = [JEKeyframe(time: 0, value: 0),
-                 JEKeyframe(time: 2, value: 1)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
+                 JEKeyframe(time: 2, value: 1, easing: .linear)]
     check("time-remap speed is slope",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 1)
               - 0.5) < 0.01)
@@ -644,7 +644,7 @@ do {
 // Cycle 109: non-finite pure-logic guards + speed at t=0
 do {
     check("remap NaN progress safe", TimeRemapCurve.mapped(mode: "reverse", p: .nan) == 1)
-    let remap = [JEKeyframe(time: 0, value: 0), JEKeyframe(time: 2, value: 1)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear), JEKeyframe(time: 2, value: 1, easing: .linear)]
     check("remap speed at zero not halved",
           abs(TimeRemapMapping.speed(keyframes: remap, local: 0) - 0.5) < 0.01)
     check("remap speed NaN safe", TimeRemapMapping.speed(keyframes: remap, local: .nan) == 0)
@@ -1047,7 +1047,7 @@ do {
     wild.transform.anchorX = 99; wild.transform.positionX = .nan
     let ev = wild.evaluatedTransform(atLocalTime: 0)
     check("evaluated clamps", ev.rotation == 3600 && ev.opacity == 0
-          && ev.anchorX == 3 && ev.positionX == 0)
+          && ev.anchorX == 3 && ev.positionX == 540)
     check("beat NaN peaks empty", BeatDetection.beats(
         fromPeaks: [Float](repeating: .nan, count: 200), duration: 10).isEmpty)
     check("rescaled inf finite", rescaledSpeed(
@@ -1253,10 +1253,10 @@ check("cube rejects 4-component lines",
 check("export name dot-space-dot",
       ExportNaming.safeFileName("x. .") == "x")
 do {
-    let remap = [JEKeyframe(time: 0, value: 0),
-                 JEKeyframe(time: 1, value: 3),
-                 JEKeyframe(time: 2, value: 3.4),
-                 JEKeyframe(time: 3, value: 5.4)]
+    let remap = [JEKeyframe(time: 0, value: 0, easing: .linear),
+                 JEKeyframe(time: 1, value: 3, easing: .linear),
+                 JEKeyframe(time: 2, value: 3.4, easing: .linear),
+                 JEKeyframe(time: 3, value: 5.4, easing: .linear)]
     check("remap speed at last kf",
           approx(TimeRemapMapping.speed(keyframes: remap, local: 3), 2, 0.05))
 }
