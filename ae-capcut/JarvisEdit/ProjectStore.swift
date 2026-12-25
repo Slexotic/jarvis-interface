@@ -2673,7 +2673,7 @@ final class ProjectStore: ObservableObject {
                 guard let self,
                       let idx = self.project.layers.firstIndex(
                         where: { $0.id == layerID }) else {
-                    self.statusMessage = "Audio keyframes discarded — layer/song changed"
+                    self?.statusMessage = "Audio keyframes discarded — layer/song changed"
                     return
                 }
                 let curAudio = self.project.audio
@@ -2690,7 +2690,7 @@ final class ProjectStore: ObservableObject {
                     && self.project.layers[idx].keyframes["scaleY"] == scaleYAtStart
                 guard !self.project.layers[idx].locked,
                       audioSame, audioSame2, keysSame else {
-                    self.statusMessage = "Audio keyframes discarded — layer/song changed"
+                    self?.statusMessage = "Audio keyframes discarded — layer/song changed"
                     return
                 }
                 let lay: JELayer = self.project.layers[idx]

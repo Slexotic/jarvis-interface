@@ -492,14 +492,14 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel(eyeLabel)
+                .accessibilityLabel(layer.enabled ? "Hide layer" : "Show layer")
                 Button { audioSelected = false; store.toggleSolo(layer.id) } label: {
                     Text("S").font(.caption2.bold())
                         .frame(width: 44, height: 40)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.solo ? Color.yellow : Color.white.opacity(0.92))
                 }
-                .accessibilityLabel(soloLabel)
+                .accessibilityLabel("Solo layer")
                 .accessibilityValue(layer.solo ? "Soloed" : "Not soloed")
                 Button { audioSelected = false; store.toggleLocked(layer.id) } label: {
                     Image(systemName: layer.locked ? "lock.fill" : "lock.open")
@@ -508,7 +508,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                         .contentShape(Rectangle())
                         .foregroundColor(layer.locked ? Color.orange : Color.white.opacity(0.92))
                 }
-                .accessibilityLabel(lockLabel)
+                .accessibilityLabel(layer.locked ? "Unlock layer" : "Lock layer")
     }
 
     private func layerRow(_ layer: JELayer,
