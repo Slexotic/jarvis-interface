@@ -1364,21 +1364,36 @@ final class ProjectStore: ObservableObject {
                 selectedLayerID = under.id
             }
         }
-        guard let layer, let i = layerIndex(layer.id) else {
+        guard let layer else {
             statusMessage = "Move the playhead inside a clip to split"
             return
         }
-        guard !layer.locked else { statusMessage = "Layer is locked"; return }
+        _ = performSplit(layerID: layer.id, at: t)
+    }
+
+    /// One split of the layer with `layerID` at time `t`.
+    /// Returns the status text on success, nil when refused
+    /// (statusMessage says why). Callers flush undo once first:
+    /// Split at Beats runs this repeatedly as ONE undo step.
+    @discardableResult
+    private func performSplit(layerID: UUID, at t: Double,
+                              flushUndo: Bool = true) -> String? {
+        guard let layer = project.layers.first(where: { $0.id == layerID }),
+              let i = layerIndex(layer.id) else {
+            statusMessage = "Move the playhead inside a clip to split"
+            return nil
+        }
+        guard !layer.locked else { statusMessage = "Layer is locked"; return nil }
         guard t > layer.start + 0.05, t < layer.end - 0.05 else {
             statusMessage = "Move the playhead inside the clip to split"
-            return
+            return nil
         }
         guard project.layers.count < 500 else {
             statusMessage = "Layer limit reached (500) — can't split"
-            return
+            return nil
         }
         requestPause()  // cut where parked, not where playback reached
-        flushPendingUndo()  // discrete op: own undo step
+        if flushUndo { flushPendingUndo() }  // discrete op: own undo step
         let local = t - layer.start
         var first = layer
         var second = layer
@@ -1478,6 +1493,243 @@ final class ProjectStore: ObservableObject {
                 && $0.start < t && $0.end > t }) {
             statusMessage += " — a child layer spanning the cut still follows the first half"
         }
+        return statusMessage
+    }
+
+    /// Split the selected layer at every beat marker inside it
+    /// (one undo step). Right-to-left so each cut's first half
+    /// keeps the original ID and the next cut still targets it.
+    func splitSelectedAtBeats() {
+        guard let layer = selectedLayer else {
+            statusMessage = "Select a layer first"; return
+        }
+        guard !layer.locked else { statusMessage = "Layer is locked"; return }
+        guard !project.beats.isEmpty else {
+            statusMessage = "No beat markers — add beats in the Project tab first"
+            return
+        }
+        let cuts = TimelineEditMath.beatSplitTimes(
+            start: layer.start, end: layer.end, beats: project.beats)
+        guard !cuts.isEmpty else {
+            statusMessage = "No beat markers inside \(layer.name) to split at"
+            return
+        }
+        guard project.layers.count + cuts.count <= 500 else {
+            statusMessage = "Layer limit reached (500) — splitting at \(cuts.count) beats needs \(cuts.count) more layers"
+            return
+        }
+        flushPendingUndo()  // whole beat-split is one undo step
+        var notes: [String] = []
+        var done = 0
+        for t in cuts.reversed() {
+            guard let note = performSplit(layerID: layer.id, at: t,
+                                          flushUndo: false) else { break }
+            done += 1
+            if note.contains("matte") { notes.append("a track matte was cleared") }
+            if note.contains("locked child") {
+                notes.append("locked child layer(s) still follow the first piece")
+            }
+            if note.contains("spanning the cut") {
+                notes.append("a child layer spanning a cut still follows the first piece")
+            }
+        }
+        selectedLayerID = layer.id  // first piece keeps the original ID
+        statusMessage = done == cuts.count
+            ? "Split \(layer.name) at \(done) beat\(done == 1 ? "" : "s") into \(done + 1) pieces — Undo restores"
+            : "Split \(layer.name) at \(done) of \(cuts.count) beats — Undo restores"
+        for note in Set(notes).sorted() { statusMessage += " — \(note)" }
+    }
+
+    /// Ripple delete: remove the selected layer and shift every
+    /// layer starting at/after its end left by its duration, so
+    /// a clip sequence closes up with no gap. Song and beat
+    /// markers stay where they are (they belong to the music).
+    func rippleDeleteSelected() {
+        guard let layer = selectedLayer, let idx = layerIndex(layer.id) else {
+            statusMessage = "Select a layer first"; return
+        }
+        guard !layer.locked else { statusMessage = "Layer is locked"; return }
+        if idx + 1 < project.layers.count,
+           project.layers[idx + 1].matteMode != "none",
+           project.layers[idx + 1].locked {
+            statusMessage = "Layer below is locked — unlock it before deleting its matte source"
+            return
+        }
+        if project.layers.contains(where: { $0.parentID == layer.id && $0.locked }) {
+            statusMessage = "A locked layer is parented to this — unlock it before deleting its parent"
+            return
+        }
+        for l in project.layers
+        where l.id != layer.id && l.locked && l.start >= layer.end {
+            statusMessage = "\(l.name) is locked and would have to shift — unlock it to ripple delete"
+            return
+        }
+        // A matte pair must shift together or not at all.
+        for i in project.layers.indices
+        where i != idx && i > 0 && project.layers[i].matteMode != "none" {
+            let source = project.layers[i - 1]
+            if source.id == layer.id { continue }  // matte cleared below
+            let mattedShifts = project.layers[i].start >= layer.end
+            let sourceShifts = source.start >= layer.end
+            if mattedShifts != sourceShifts {
+                statusMessage = "\(project.layers[i].name)'s track matte would drift out of sync — ripple delete refused"
+                return
+            }
+        }
+        let orphaned = project.layers.filter { $0.parentID == layer.id }.count
+        let shifted = project.layers.filter {
+            $0.id != layer.id && $0.start >= layer.end }.count
+        let newPlayhead = TimelineEditMath.ripplePlayhead(
+            playhead, deletedStart: layer.start, deletedEnd: layer.end)
+        flushPendingUndo()  // discrete op: own undo step
+        var p = project
+        var matteCleared = false
+        if idx + 1 < p.layers.count, p.layers[idx + 1].matteMode != "none" {
+            p.layers[idx + 1].matteMode = "none"
+            matteCleared = true
+        }
+        p.layers.removeAll { $0.id == layer.id }
+        for i in p.layers.indices {
+            if p.layers[i].parentID == layer.id { p.layers[i].parentID = nil }
+            p.layers[i].start = TimelineEditMath.rippleStart(
+                p.layers[i].start, deletedStart: layer.start,
+                deletedEnd: layer.end)
+        }
+        project = p
+        selectedLayerID = project.layers.isEmpty ? nil
+            : project.layers[min(idx, project.layers.count - 1)].id
+        playhead = newPlayhead
+        statusMessage = "Ripple deleted \(layer.name) — \(shifted) layer\(shifted == 1 ? "" : "s") shifted left \(String(format: "%.2f", layer.duration))s; Undo restores"
+            + (orphaned > 0 ? " — \(orphaned) child layer(s) unparented" : "")
+            + (matteCleared ? " — track matte below cleared" : "")
+            + (project.audio != nil || !project.beats.isEmpty
+               ? " — song/beat markers unchanged" : "")
+    }
+
+    func trimSelectedHeadToPlayhead() { trimSelectedToPlayhead(head: true) }
+    func trimSelectedTailToPlayhead() { trimSelectedToPlayhead(head: false) }
+
+    /// AE Alt+[ / Alt+]: trim the selected layer's head or tail
+    /// to the playhead. Head trims keep content glued (source
+    /// in-point and keyframes shift with the cut, like the edge
+    /// drag); extending past the current edge stays an edge drag.
+    private func trimSelectedToPlayhead(head: Bool) {
+        guard let layer = selectedLayer, let i = layerIndex(layer.id) else {
+            statusMessage = "Select a layer first"; return
+        }
+        guard !layer.locked else { statusMessage = "Layer is locked"; return }
+        if i + 1 < project.layers.count,
+           project.layers[i + 1].matteMode != "none",
+           project.layers[i + 1].locked {
+            statusMessage = "Layer below is locked and matted to this — unlock it before trimming its matte source"
+            return
+        }
+        let t = playhead
+        var p = project
+        var l = p.layers[i]
+        if head {
+            guard let delta = TimelineEditMath.trimHeadDelta(
+                start: layer.start, end: layer.end, playhead: t) else {
+                statusMessage = t <= layer.start
+                    ? "Playhead is before the clip — drag its left edge to extend it"
+                    : "Move the playhead inside the clip to trim its head"
+                return
+            }
+            l.start += delta
+            l.duration -= delta
+            if l.kind == .video { l.trimStart += delta * l.speed }
+            for key in Array(l.keyframes.keys) {
+                l.keyframes[key] = l.keyframes[key]?.map { kf in
+                    var k = kf; k.time -= delta; return k
+                }
+            }
+            l.timeRemapKeyframes = l.timeRemapKeyframes.map { kf in
+                var k = kf; k.time -= delta; return k
+            }
+        } else {
+            guard let newDuration = TimelineEditMath.trimTailDuration(
+                start: layer.start, end: layer.end, playhead: t) else {
+                statusMessage = t >= layer.end
+                    ? "Playhead is past the clip — drag its right edge to extend it"
+                    : "Move the playhead inside the clip to trim its tail"
+                return
+            }
+            l.duration = newDuration
+        }
+        l.audioFadeIn = min(l.audioFadeIn, l.duration)
+        l.audioFadeOut = min(l.audioFadeOut, l.duration)
+        requestPause()  // trim where parked, not where playback reached
+        flushPendingUndo()  // discrete op: own undo step
+        p.layers[i] = l
+        project = p
+        statusMessage = "Trimmed \(head ? "head" : "tail") of \(layer.name) to playhead — starts \(String(format: "%.2f", l.start))s, \(String(format: "%.2f", l.duration))s long; Undo restores"
+    }
+
+    /// AE Sequence Layers: lay the enabled video/image clips
+    /// end-to-end in current time order, first clip anchored
+    /// where it is. Text/overlays/nulls keep their timing.
+    /// `overlap` > 0 overlaps each join (transition handles).
+    func sequenceLayers(overlap: Double = 0) {
+        var cand: [(index: Int, layer: JELayer)] = []
+        for (i, l) in project.layers.enumerated()
+        where (l.kind == .video || l.kind == .image)
+            && l.enabled && !l.guideLayer {
+            cand.append((index: i, layer: l))
+        }
+        guard cand.count >= 2 else {
+            statusMessage = "Need at least 2 enabled video/image clips to sequence"
+            return
+        }
+        cand.sort {
+            $0.layer.start != $1.layer.start
+                ? $0.layer.start < $1.layer.start : $0.index < $1.index
+        }
+        for c in cand where c.layer.locked {
+            statusMessage = "\(c.layer.name) is locked — unlock it to sequence"
+            return
+        }
+        for c in cand where c.layer.matteMode != "none" {
+            statusMessage = "\(c.layer.name) has a track matte — sequencing would break its matte timing"
+            return
+        }
+        for c in cand where c.index + 1 < project.layers.count
+            && project.layers[c.index + 1].matteMode != "none" {
+            statusMessage = "\(c.layer.name) is a track matte source — sequencing would break its matte timing"
+            return
+        }
+        for c in cand where c.layer.parentID != nil {
+            statusMessage = "\(c.layer.name) is parented — unparent it to sequence"
+            return
+        }
+        let candIDs = Set(cand.map { $0.layer.id })
+        for l in project.layers {
+            if let pid = l.parentID, candIDs.contains(pid) {
+                statusMessage = "\(l.name) is parented to a clip — unparent it to sequence"
+                return
+            }
+        }
+        let starts = TimelineEditMath.sequenceStarts(
+            durations: cand.map { $0.layer.duration },
+            firstStart: cand[0].layer.start, overlap: overlap)
+        guard let lastStart = starts.last,
+              lastStart + cand[cand.count - 1].layer.duration <= 3600 else {
+            statusMessage = "Sequencing would run past the 3600s comp limit"
+            return
+        }
+        if zip(cand, starts).allSatisfy({ abs($0.layer.start - $1) < 0.001 }) {
+            statusMessage = overlap > 0
+                ? "Clips already sequenced with that overlap"
+                : "Clips already end to end"
+            return
+        }
+        flushPendingUndo()  // discrete op: own undo step
+        var p = project
+        for (c, s) in zip(cand, starts) { p.layers[c.index].start = s }
+        project = p
+        statusMessage = "Sequenced \(cand.count) clips end to end"
+            + (overlap > 0
+               ? " with \(String(format: "%.2f", overlap))s overlap" : "")
+            + " — text/overlays untouched; Undo restores"
     }
 
 

@@ -1253,6 +1253,102 @@ enum SnapLogic {
     }
 }
 
+/// Timeline edit math (pure, unit-tested): split-at-beats plan,
+/// ripple delete, trim-to-playhead and Sequence Layers. Store
+/// methods own locked/matte guards and status messages; every
+/// number that decides where a cut or shift lands lives here.
+enum TimelineEditMath {
+    /// Shortest piece a split/trim may leave. Matches the split
+    /// guard (playhead strictly more than this from both edges),
+    /// so a planned cut is never refused by the split itself.
+    static let minSegment = 0.05
+
+    /// Beat times that can split [start, end): strictly inside,
+    /// each resulting segment longer than minSegment. Greedy
+    /// left-to-right — a beat too close to the previous accepted
+    /// cut (or either edge) is skipped, later beats still count.
+    /// Unsorted/duplicate/non-finite beats are tolerated.
+    static func beatSplitTimes(start: Double, end: Double,
+                               beats: [Double]) -> [Double] {
+        guard start.isFinite, end.isFinite, end > start else { return [] }
+        var accepted: [Double] = []
+        var lastCut = start
+        for beat in beats.filter({ $0.isFinite }).sorted() {
+            // 1e-9 margin: a gap of exactly minSegment must not
+            // pass here then fail the split's strict edge guard.
+            guard beat - lastCut > minSegment + 1e-9,
+                  end - beat > minSegment + 1e-9 else { continue }
+            accepted.append(beat)
+            lastCut = beat
+        }
+        return accepted
+    }
+
+    /// Ripple delete: a layer starting at/after the deleted
+    /// layer's end shifts left by the deleted duration, closing
+    /// the gap. Layers before or overlapping the deleted span
+    /// stay put (overlays keep their timing).
+    static func rippleStart(_ start: Double, deletedStart: Double,
+                            deletedEnd: Double) -> Double {
+        guard start.isFinite, deletedStart.isFinite,
+              deletedEnd.isFinite, deletedEnd > deletedStart,
+              start >= deletedEnd else { return start }
+        return max(0, start - (deletedEnd - deletedStart))
+    }
+
+    /// Playhead follows the same ripple: inside the deleted span
+    /// it lands on the cut point, after it shifts with content.
+    static func ripplePlayhead(_ t: Double, deletedStart: Double,
+                               deletedEnd: Double) -> Double {
+        guard t.isFinite, deletedStart.isFinite,
+              deletedEnd.isFinite, deletedEnd > deletedStart
+        else { return t }
+        if t >= deletedEnd { return t - (deletedEnd - deletedStart) }
+        return t > deletedStart ? deletedStart : t
+    }
+
+    /// Trim head to playhead: seconds to cut off the front, or
+    /// nil when the playhead is not strictly inside the layer
+    /// leaving more than minSegment (extending is the edge drag).
+    static func trimHeadDelta(start: Double, end: Double,
+                              playhead: Double) -> Double? {
+        guard start.isFinite, end.isFinite, playhead.isFinite,
+              playhead - start > minSegment + 1e-9,
+              end - playhead > minSegment + 1e-9 else { return nil }
+        return playhead - start
+    }
+
+    /// Trim tail to playhead: the layer's new duration, or nil
+    /// under the same strictly-inside rule as trimHeadDelta.
+    static func trimTailDuration(start: Double, end: Double,
+                                 playhead: Double) -> Double? {
+        guard start.isFinite, end.isFinite, playhead.isFinite,
+              playhead - start > minSegment + 1e-9,
+              end - playhead > minSegment + 1e-9 else { return nil }
+        return playhead - start
+    }
+
+    /// Sequence Layers: start times laying durations end-to-end
+    /// from firstStart, each next layer overlapping the previous
+    /// by `overlap` seconds (AE's transition overlap). Overlap
+    /// is clamped per step so starts always move forward and a
+    /// short clip is never swallowed whole.
+    static func sequenceStarts(durations: [Double], firstStart: Double,
+                               overlap: Double) -> [Double] {
+        guard firstStart.isFinite else { return [] }
+        let wanted = overlap.isFinite ? max(0, overlap) : 0
+        var starts: [Double] = []
+        var cursor = max(0, firstStart)
+        for duration in durations {
+            starts.append(cursor)
+            let dur = duration.isFinite ? max(0, duration) : 0
+            let stepOverlap = min(wanted, max(0, dur - minSegment))
+            cursor += max(minSegment, dur - stepOverlap)
+        }
+        return starts
+    }
+}
+
 /// Timeline ruler label stride (pure, unit-tested): nice step whose
 /// labels are at least ~28pt apart and never more than ~150 labels,
 /// so a 3600s comp doesn't draw thousands of second labels.
