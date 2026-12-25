@@ -1,4 +1,4 @@
-# Jarvis Edit
+# AE (AfterEdit)
 
 A real native iOS video editor for Mister Exotic's iPhone — original SwiftUI +
 AVFoundation + CoreImage code, built to feel like the desktop compositing
@@ -51,20 +51,20 @@ No Adobe code, logos, assets or branding.
 This VM is Linux with no Xcode, so the .ipa is compiled on a macOS
 GitHub Actions runner: XcodeGen generates the project from `project.yml`,
 `build.sh` runs `xcodebuild` with signing OFF and packages
-`JarvisEdit-unsigned.ipa`; siboot signs it on install.
+`AE-unsigned.ipa`; siboot signs it on install.
 
 1. Push this folder to a GitHub repo (the workflow in
    `.github/workflows/build-ipa.yml` runs `bash build.sh` on macos-15 and
-   uploads the .ipa as the `JarvisEdit-unsigned` artifact).
+   uploads the .ipa as the `AE-unsigned` artifact).
    Note: if it goes into the existing `Slexotic/jarvis-interface` repo under a
    `jarvis-edit/` subfolder, the workflow file must live at the repo root
    `.github/workflows/` and call `bash jarvis-edit/build.sh` (the Muse GitHub
    App lacked workflows permission last time, so that file was created via
    GitHub web on the phone).
-2. Download `JarvisEdit-unsigned.ipa` on the iPhone.
+2. Download `AE-unsigned.ipa` on the iPhone.
 3. Sideload via siboot Custom.ipa (Loopback on during install — iCTRL/Tailscale
    control drops until Loopback is off again). It takes the slot freed by
-   deleting Jarvis Pop: iCTRL runner + companion + Jarvis Edit.
+   deleting Jarvis Pop: iCTRL runner + companion + AE.
 4. Free signing expires in about 7 days, same as iCTRL; refresh in the same
    siboot session.
 

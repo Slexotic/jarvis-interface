@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Jarvis Edit unsigned .ipa build — mirrors the proven Jarvis Pop route:
+# AE (AfterEdit) unsigned .ipa build — mirrors the proven Jarvis Pop route:
 # XcodeGen generates the project, xcodebuild builds with signing OFF,
 # siboot signs on install. Run on a macOS GitHub Actions runner.
 set -euo pipefail
@@ -24,8 +24,8 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   build
 
-rm -rf Payload JarvisEdit-unsigned.ipa
+rm -rf Payload AE-unsigned.ipa
 mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
-zip -r JarvisEdit-unsigned.ipa Payload
-echo "Built JarvisEdit-unsigned.ipa"
+zip -r AE-unsigned.ipa Payload
+echo "Built AE-unsigned.ipa"
