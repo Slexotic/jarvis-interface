@@ -17,7 +17,9 @@ git fetch origin jarvis-edit-ipa
 git checkout -B jarvis-edit-ipa origin/jarvis-edit-ipa 2>/dev/null || git checkout --orphan jarvis-edit-ipa
 git rm -rf . >/dev/null 2>&1
 cp /tmp/AE-unsigned.ipa AE-unsigned.ipa
-git add AE-unsigned.ipa
+cp /tmp/ae-sim.png ae-sim.png 2>/dev/null || true
+cp /tmp/ae-sim.log ae-sim.log 2>/dev/null || true
+git add AE-unsigned.ipa ae-sim.png ae-sim.log 2>/dev/null || git add AE-unsigned.ipa
 git commit -m "AE unsigned IPA build"
 git push origin jarvis-edit-ipa
 echo "publish step done (best effort)"
