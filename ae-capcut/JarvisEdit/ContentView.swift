@@ -79,6 +79,7 @@ enum CapTool: String, CaseIterable, Identifiable {
 // MARK: - Main screen
 
 struct ContentView: View {
+    @State private var copiedKeyframeProperty: TransformProperty? = nil
     @EnvironmentObject var store: ProjectStore
     @StateObject private var exporter = Exporter()
     @State private var activeTool: CapTool? = nil
@@ -472,11 +473,11 @@ struct ContentView: View {
                         }
                         .padding(12)
                     }
-                    TransformPanel()
+                    TransformPanel(copiedKeyframeProperty: $copiedKeyframeProperty)
                 }
             case .keyframe:
                 // Transform stopwatches, graph editor, keyframe chips.
-                TransformPanel()
+                TransformPanel(copiedKeyframeProperty: $copiedKeyframeProperty)
             case .adjust:
                 VStack(spacing: 0) {
                     AdjustSliders()
@@ -500,7 +501,7 @@ struct ContentView: View {
                     .foregroundColor(.black)
                     .padding(14)
                     if store.selectedLayer?.kind == .text {
-                        TransformPanel()
+                        TransformPanel(copiedKeyframeProperty: $copiedKeyframeProperty)
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: "textformat").font(.title2)
