@@ -1856,12 +1856,14 @@ final class ProjectStore: ObservableObject {
     private func toggleStopwatchOne(_ p: TransformProperty) {
         guard let layer = selectedLayer else { return }
         let local = min(max(playhead - layer.start, 0), layer.duration)
+        // Read compSize before mutate: updateSelected holds
+        // project.layers[i] inout (overlapping access risk).
+        let r = p.range(compSize: project.compSize)
         updateSelected { l in
             if l.keyframes[p.rawValue]?.isEmpty == false {
                 statusMessage = "\(p.label) keyframing removed — Undo restores it"
                 // Bake clamped: overshoot handles baked opacity
                 // 123 / scale 492, outside slider range.
-                let r = p.range(compSize: project.compSize)
                 l.transform.set(min(max(l.value(p, atLocalTime: local),
                                         r.lowerBound), r.upperBound),
                                 for: p)
@@ -2060,8 +2062,10 @@ final class ProjectStore: ObservableObject {
             (layer.linkScale && (p == .scaleX || p == .scaleY)
              && deletedTime != nil)
             ? [.scaleX, .scaleY] : [p]
+        // Ranges before mutate (compSize read vs inout layer).
+        let ranges = axes.map { $0.range(compSize: project.compSize) }
         updateSelected { l in
-            for axis in axes {
+            for (axis, r) in zip(axes, ranges) {
                 let current = l.value(axis, atLocalTime: local)
                 let wasLast = (l.keyframes[axis.rawValue]?.count ?? 0) <= 1
                 if axis == p {
@@ -2076,7 +2080,6 @@ final class ProjectStore: ObservableObject {
                     // Bake animated value so deleting the last keyframe
                     // doesn't snap back to the stale base value.
                     if wasLast {
-                        let r = axis.range(compSize: project.compSize)
                         l.transform.set(min(max(current, r.lowerBound),
                                             r.upperBound), for: axis)
                     }

@@ -56,6 +56,8 @@ enum AESelfTest {
                   == EffectCatalog.blendModes.count
                   && EffectCatalog.blendModes.contains("normal"))
         check("blend modes exactly 19", EffectCatalog.blendModes.count == 19)
+        check("alphaRestore kernel compiled",
+              EffectEngine.alphaRestoreAvailable)
 
         func diffMetric(_ image: CIImage) -> Double {
             guard let a = baseBytes,

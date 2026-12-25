@@ -165,6 +165,7 @@ echo "::notice::Built AE-Cap-unsigned.ipa"
   xcrun simctl io "$UDID" screenshot /tmp/aecap-home.png || true
   ls -lh /tmp/aecap-home.png || true
   echo "== simulator launch test PASSED =="
-} > /tmp/aecap-sim.log 2>&1 || { tail -40 /tmp/aecap-sim.log; echo "::error::SIMULATOR TEST FAILED: $(grep -iE 'error:|FAIL|crash' /tmp/aecap-sim.log /tmp/ae-selftest.log 2>/dev/null | head -8 | tr '\n' ' ' | cut -c1-1100)"; exit 1; }
+} > /tmp/aecap-sim.log 2>&1 || { tail -40 /tmp/aecap-sim.log; echo "::error::SIMULATOR TEST FAILED tail: $(tail -c 1100 /tmp/aecap-sim.log | tr "
+" " " | tr -d "%")"; exit 1; }
 tail -20 /tmp/aecap-sim.log
 echo "AE build + unit tests + simulator launch: ALL PASSED"
