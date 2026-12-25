@@ -22,7 +22,7 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   -configuration Release -sdk iphoneos \
   -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-  build
+  build 2>&1 | tee /tmp/ae-build.log
 
 rm -rf Payload AE-unsigned.ipa
 mkdir -p Payload
