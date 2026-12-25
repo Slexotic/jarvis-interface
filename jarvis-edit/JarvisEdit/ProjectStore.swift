@@ -2690,7 +2690,7 @@ final class ProjectStore: ObservableObject {
                     && self.project.layers[idx].keyframes["scaleY"] == scaleYAtStart
                 guard !self.project.layers[idx].locked,
                       audioSame, audioSame2, keysSame else {
-                    self?.statusMessage = "Audio keyframes discarded — layer/song changed"
+                    self.statusMessage = "Audio keyframes discarded — layer/song changed"
                     return
                 }
                 let lay = self.project.layers[idx]

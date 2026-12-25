@@ -512,19 +512,10 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 .accessibilityLabel(layer.locked ? "Unlock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds" : "Lock \(layer.name) at \(String(format: "%.1f", layer.start)) seconds")
     }
 
-    private func layerRow(_ layer: JELayer,
-                          matteSourceIDs: Set<UUID>) -> some View {
-        let selected = store.selectedLayerID == layer.id
-        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
-        // Switches need >=280pt (3x44 + padding + name); below that
-        // they overflowed under trim handles (cycle 1227). Badges
-        // yield in the >=280 band where switches squeeze the name.
-        let showBadges = width >= 240 || (selected && width < 240)
-        // SOLO/MATTE/GUIDE explain the picture; never hide them on
-        // selection (150-239pt band drops only SHY/FX OFF/speed).
-        let showCriticalBadges = showBadges || selected || width >= 90
-        return ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: 40)
+
+    private func layerRowContent(_ layer: JELayer, matteSourceIDs: Set<UUID>,
+                                 width: CGFloat, showBadges: Bool,
+                                 showCriticalBadges: Bool) -> some View {
             HStack(spacing: 4) {
                 Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
                 Text(layer.name)
@@ -539,33 +530,12 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 // selection is when they're needed.
                 if width >= 280 { layerSwitches(layer) }
             }
-            // Narrow clips: 20pt handle padding would leave ~4pt for
-            // the name/icon at minimum width.
-            .padding(.horizontal, width < 90 ? 4 : 20)
-            .frame(width: width, height: 40)
-            .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(selected && !audioSelected ? JETheme.accent
-                            : selected ? JETheme.accent.opacity(0.4)
-                            : Color.white.opacity(0.15),
-                            lineWidth: selected ? 2.5 : 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .bottomLeading) { keyframeDots(layer) }
-            .offset(x: CGFloat(layer.start * effPx))
-            .gesture(moveGesture(layer))
-            .onTapGesture {
-                store.selectedLayerID = layer.id; audioSelected = false
-                store.statusMessage = layer.kind == .video
-                    ? "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
-                    : layer.kind == .null
-                    ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
-                    : "\(layer.name) selected — Split above · filters in Effects tab"
-            }
-            // Short clips have no room for eye/Solo/lock switches:
-            // long-press reaches them at any width.
-            .contextMenu {
+    }
+
+
+    @ViewBuilder
+    private func layerContextMenu(_ layer: JELayer) -> some View {
+
                 Button {
                     store.toggleEnabled(layer.id)
                 } label: {
@@ -608,7 +578,51 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 } label: {
                     Label("Delete Layer", systemImage: "trash")
                 }
+                }
+
+    private func layerRow(_ layer: JELayer,
+                          matteSourceIDs: Set<UUID>) -> some View {
+        let selected = store.selectedLayerID == layer.id
+        let width = max(44, CGFloat(layer.duration * effPx))  // true width; 44 = min hit area
+        // Switches need >=280pt (3x44 + padding + name); below that
+        // they overflowed under trim handles (cycle 1227). Badges
+        // yield in the >=280 band where switches squeeze the name.
+        let showBadges = width >= 240 || (selected && width < 240)
+        // SOLO/MATTE/GUIDE explain the picture; never hide them on
+        // selection (150-239pt band drops only SHY/FX OFF/speed).
+        let showCriticalBadges = showBadges || selected || width >= 90
+        return ZStack(alignment: .topLeading) {
+            Color.clear.frame(height: 40)
+            layerRowContent(layer, matteSourceIDs: matteSourceIDs,
+                            width: width, showBadges: showBadges,
+                            showCriticalBadges: showCriticalBadges)
+            // Narrow clips: 20pt handle padding would leave ~4pt for
+            // the name/icon at minimum width.
+            .padding(.horizontal, width < 90 ? 4 : 20)
+            .frame(width: width, height: 40)
+            .background(layerColor(layer).opacity(layer.enabled ? 0.95 : 0.35))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(selected && !audioSelected ? JETheme.accent
+                            : selected ? JETheme.accent.opacity(0.4)
+                            : Color.white.opacity(0.15),
+                            lineWidth: selected ? 2.5 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomLeading) { keyframeDots(layer) }
+            .offset(x: CGFloat(layer.start * effPx))
+            .gesture(moveGesture(layer))
+            .onTapGesture {
+                store.selectedLayerID = layer.id; audioSelected = false
+                store.statusMessage = layer.kind == .video
+                    ? "\(layer.name) selected — Split above · Speed/Volume in Transform · filters in Effects tab"
+                    : layer.kind == .null
+                    ? "\(layer.name) selected — parent clips to it in Transform; effects don't render on a Null"
+                    : "\(layer.name) selected — Split above · filters in Effects tab"
             }
+            // Short clips have no room for eye/Solo/lock switches:
+            // long-press reaches them at any width.
+            .contextMenu { layerContextMenu(layer) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(layerAccessibilityLabel(layer, matteSourceIDs: matteSourceIDs))
             .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
