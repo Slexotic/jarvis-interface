@@ -2672,21 +2672,14 @@ final class ProjectStore: ObservableObject {
                     self?.convertScanFlag = nil
                 }
                 if scanFlag.isCancelled { return }
-                guard let self,
-                      let idx = self.project.layers.firstIndex(
-                        where: { $0.id == layerID }),
-                      !self.project.layers[idx].locked,
-                      self.project.audio?.fileName == audio.fileName,
-                      self.project.audio?.start == audio.start,
-                      self.project.audio?.trimStart == audio.trimStart,
-                      self.project.audio?.trimEnd == audio.trimEnd,
-                      self.project.audio?.sourceDuration == audio.sourceDuration,
-                      self.project.audio?.volume == audio.volume,
-                      self.project.audio?.fadeIn == audio.fadeIn,
-                      self.project.audio?.fadeOut == audio.fadeOut,
+                guard let self else { return }
+                let idxOpt: Int? = self.project.layers.firstIndex(where: { $0.id == layerID })
+                let curAudio: JEAudio? = self.project.audio
+                let audioSame: Bool = curAudio?.fileName == audio.fileName && curAudio?.start == audio.start && curAudio?.trimStart == audio.trimStart && curAudio?.trimEnd == audio.trimEnd && curAudio?.sourceDuration == audio.sourceDuration && curAudio?.volume == audio.volume && curAudio?.fadeIn == audio.fadeIn && curAudio?.fadeOut == audio.fadeOut
+                guard let idx = idxOpt, !self.project.layers[idx].locked, audioSame,
                       self.project.layers[idx].keyframes["scaleX"] == scaleXAtStart,
                       self.project.layers[idx].keyframes["scaleY"] == scaleYAtStart else {
-                    self?.statusMessage = "Audio keyframes discarded — layer/song changed"
+                    self.statusMessage = "Audio keyframes discarded — layer/song changed"
                     return
                 }
                 let lay = self.project.layers[idx]

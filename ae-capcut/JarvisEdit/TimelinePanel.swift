@@ -571,7 +571,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("\(layer.name), \(layer.kind.label), starts \(String(format: "%.1f", layer.start)) seconds, \(String(format: "%.1f", layer.duration)) seconds\(layer.locked ? ", locked" : "")\(layer.enabled ? "" : ", hidden")\(layer.solo ? ", soloed" : "")\(layer.guideLayer ? ", guide layer, not exported" : "")\(layer.matteMode != "none" ? ", track matte" : "")\(layer.shy ? ", shy" : "")\(!layer.effectsEnabled && !layer.effects.isEmpty ? ", effects off" : "")\(layer.speed != 1 ? ", speed \(String(format: "%.2g", layer.speed)) times" : "")\(matteSourceIDs.contains(layer.id) ? ", track matte source" : "")\((layer.mask != nil || !layer.extraMasks.isEmpty) ? (layer.masksEnabled ? ", masked" : ", masks off") : "")\(layer.blendMode != "normal" ? ", blend \(EffectCatalog.blendModeLabel(layer.blendMode))" : "")\(layer.parentID != nil ? ", parented" : "")")
+            .accessibilityLabel(layer.name)
             .accessibilityValue("Starts \(String(format: "%.1f", layer.start)) seconds")
             .accessibilityAction { store.selectedLayerID = layer.id; audioSelected = false }
             .accessibilityAction(named: layer.enabled ? "Hide Layer" : "Show Layer") {
