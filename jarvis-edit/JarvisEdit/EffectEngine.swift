@@ -531,10 +531,14 @@ enum EffectEngine {
         let stripes = filtered("CIStripesGenerator",
                                CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: compSize)),
                                ["inputCenter": CIVector(x: compSize.width / 2, y: compSize.height / 2),
-                                "inputColor0": CIColor(red: 0.5, green: 0, blue: 0.5),
-                                "inputColor1": CIColor(red: 0.5, green: 1, blue: 0.5),
+                                // CIDisplacementDistortion reads the map's
+                                // grayscale: black/white gives full-range
+                                // displacement (purple/green was ~0.7 and
+                                // rendered no measurable change in SelfTest).
+                                "inputColor0": CIColor(red: 0, green: 0, blue: 0),
+                                "inputColor1": CIColor(red: 1, green: 1, blue: 1),
                                 "inputWidth": max(10, width / 2),
-                                "inputSharpness": 0.35])
+                                "inputSharpness": 0.1])
         // Wrap at one stripe period (2 * inputWidth) so the map is
         // seamless instead of popping every ~8.5s.
         let period = max(20, width)
@@ -655,15 +659,42 @@ enum EffectEngine {
     /// partial alpha. alphaMasked would multiply alpha by itself,
     /// eroding text/PNG antialiased edges. Mask alpha is scaled x32
     /// so it acts as a step: any real coverage passes at full strength.
+    /// Exact alpha restore: output alpha is min(effect alpha, layer
+    /// alpha) with premultiplied RGB scaled to match. Handles both
+    /// filter families — alpha-preserving grades (fg.a == layer a,
+    /// unchanged) and alpha-replacing ones like the chroma cube
+    /// (fg.a == key alpha, scaled by layer a) — which no single
+    /// mask blend can: alphaMasked squares partial alpha, and a
+    /// step mask passes opaque alpha through (SelfTest partial-
+    /// alpha failures, run 51844045057).
+    private static let alphaRestoreKernel = CIColorKernel(source: """
+        kernel vec4 alphaRestore(__sample fg, __sample orig) {
+            float outA = min(fg.a, orig.a);
+            float s = min(outA / max(fg.a, 0.0001), 1.0);
+            return vec4(fg.rgb * s, outA);
+        }
+        """)
+
     private static func alphaPreserving(_ effectImage: CIImage,
                                         over image: CIImage) -> CIImage {
-        let stepMask = filtered("CIColorMatrix", image, [
+        if let kernel = alphaRestoreKernel,
+           let out = kernel.apply(extent: image.extent,
+                                  roiCallback: { _, rect in rect },
+                                  arguments: [effectImage, image]) {
+            return out
+        }
+        // Clamp after the x512 step: unclamped mask alpha (256 at
+        // 50% coverage) extrapolates the blend far past the
+        // foreground, blowing partial alpha to opaque (SelfTest
+        // brightness/chroma partial-alpha failures, run 51844045057).
+        let stepMask = filtered("CIColorClamp", filtered("CIColorMatrix", image, [
             "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 512),
             "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
-        ])
+        ]), ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
         guard let f = CIFilter(name: "CIBlendWithAlphaMask", parameters: [
             kCIInputImageKey: effectImage,
             kCIInputBackgroundImageKey: CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0))
@@ -754,8 +785,10 @@ enum EffectEngine {
                              ["inputCubeDimension": 32, "inputCubeData": data])
         // Cube alpha comes from RGB distance alone: transparent pixels
         // are premultiplied black, far from the key color, and would
-        // become opaque black. Multiply by the layer's own alpha.
-        return alphaMasked(keyed, over: image)
+        // become opaque black. alphaPreserving's step mask clears
+        // those corners without squaring partial alpha the way
+        // alphaMasked did (128 -> 64, SelfTest run 51844045057).
+        return alphaPreserving(keyed, over: image)
     }
 
     private static func filtered(_ name: String, _ image: CIImage,
