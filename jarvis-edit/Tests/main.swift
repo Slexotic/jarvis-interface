@@ -211,7 +211,7 @@ for beat in stride(from: 50, to: 1000, by: 50) {
 let detected = BeatDetection.beats(fromPeaks: peaks, duration: 10)
 check("beat detection finds kicks", detected.count >= 15)
 check("beat detection spacing", zip(detected, detected.dropFirst())
-    .allSatisfy { $1 - $0 >= 0.23 })
+    .allSatisfy { $0.1 - $0.0 >= 0.23 })
 check("beat detection silence", BeatDetection.beats(
     fromPeaks: [Float](repeating: 0, count: 500), duration: 5).isEmpty)
 check("beat detection tiny input", BeatDetection.beats(

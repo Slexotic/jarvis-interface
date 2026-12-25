@@ -287,10 +287,10 @@ enum EffectEngine {
         var glow: CIImage? = nil
         for (radius, weight) in [(8.0, 0.55), (24.0, 0.35), (64.0, 0.25), (140.0, 0.16)] {
             // Downscale before big blurs: same look, far cheaper on iPhone 12.
-            let ds = radius > 30 ? 0.25 : 0.5
+            let ds: CGFloat = radius > 30 ? 0.25 : 0.5
             var layer = brights.transformed(by: CGAffineTransform(scaleX: ds, y: ds))
             layer = filtered("CIGaussianBlur", layer,
-                             ["inputRadius": radius * ds])
+                             ["inputRadius": radius * Double(ds)])
             layer = layer.transformed(by: CGAffineTransform(scaleX: 1 / ds, y: 1 / ds))
                 .cropped(to: extent)
             let weighted = blend(layer, over: CIImage(color: .black).cropped(to: extent),
