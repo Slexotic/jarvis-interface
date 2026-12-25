@@ -80,6 +80,7 @@ enum CapTool: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @State private var copiedKeyframeProperty: TransformProperty? = nil
+    @State private var expandBlendMask = false
     @EnvironmentObject var store: ProjectStore
     @StateObject private var exporter = Exporter()
     @State private var activeTool: CapTool? = nil
@@ -481,11 +482,11 @@ struct ContentView: View {
             case .adjust:
                 VStack(spacing: 0) {
                     AdjustSliders()
-                    EffectControlsPanel()
+                    EffectControlsPanel(expandBlendMask: $expandBlendMask)
                 }
             case .effects:
                 // Effect stack + blend mode + mask.
-                EffectControlsPanel()
+                EffectControlsPanel(expandBlendMask: $expandBlendMask)
             case .text:
                 VStack(spacing: 0) {
                     Button {
