@@ -166,7 +166,7 @@ struct TimelinePanel: View {
         )
     }
 
-    private var playheadLine    private var playheadLine: some View {
+    private var playheadLine: some View {
         Rectangle()
             .fill(JETheme.accent)
             .frame(width: 2)
@@ -182,6 +182,8 @@ struct TimelinePanel: View {
         case .text: return Color(red: 0.45, green: 0.30, blue: 0.65)
         case .adjustment: return Color(red: 0.55, green: 0.35, blue: 0.15)
         case .solid: return Color(red: 0.30, green: 0.30, blue: 0.34)
+        case .null: return Color(red: 0.42, green: 0.18, blue: 0.18)
+        case .image: return Color(red: 0.14, green: 0.45, blue: 0.38)
         }
     }
 

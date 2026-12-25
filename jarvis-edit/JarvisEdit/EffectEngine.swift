@@ -119,9 +119,68 @@ enum EffectEngine {
                              "inputCenter": CIVector(x: compSize.width / 2,
                                                      y: compSize.height / 2)])
                 .cropped(to: extent)
+        case "chromaKey":
+            return chromaKey(image, tolerance: effect.intensity / 100,
+                             hueDegrees: effect.secondary)
+        case "bulge":
+            let center = CIVector(x: compSize.width / 2, y: compSize.height / 2)
+            return filtered("CIBumpDistortion", image,
+                            ["inputCenter": center,
+                             "inputRadius": effect.secondary,
+                             "inputScale": effect.intensity / 100])
+                .cropped(to: extent)
         default:
             return image
         }
+    }
+
+    // MARK: Chroma key (color-cube keying, cube cached per parameter set)
+    private static var cubeCache: [String: Data] = [:]
+    private static let cubeLock = NSLock()
+
+    private static func chromaKey(_ image: CIImage, tolerance: Double,
+                                  hueDegrees: Double) -> CIImage {
+        let tol = min(max(tolerance, 0.01), 0.8)
+        let key = "\(Int(tol * 200))-\(Int(hueDegrees))"
+        cubeLock.lock()
+        var data = cubeCache[key]
+        cubeLock.unlock()
+        if data == nil {
+            // Key color from hue at full saturation/value (green screen = 120°).
+            var kr: CGFloat = 0, kg: CGFloat = 0, kb: CGFloat = 0
+            UIColor(hue: CGFloat(hueDegrees.truncatingRemainder(dividingBy: 360) / 360),
+                    saturation: 1, brightness: 1, alpha: 1)
+                .getRed(&kr, green: &kg, blue: &kb, alpha: nil)
+            let size = 32
+            var cube = [Float](repeating: 0, count: size * size * size * 4)
+            var offset = 0
+            for b in 0..<size {
+                for g in 0..<size {
+                    for r in 0..<size {
+                        let fr = Double(r) / Double(size - 1)
+                        let fg = Double(g) / Double(size - 1)
+                        let fb = Double(b) / Double(size - 1)
+                        let dist = sqrt(pow(fr - Double(kr), 2) + pow(fg - Double(kg), 2)
+                                        + pow(fb - Double(kb), 2))
+                        // Soft edge: alpha ramps from 0 at tol*0.6 to 1 at tol.
+                        let alpha = min(1, max(0, (dist - tol * 0.6) / (tol * 0.4)))
+                        cube[offset] = Float(fr * alpha)
+                        cube[offset + 1] = Float(fg * alpha)
+                        cube[offset + 2] = Float(fb * alpha)
+                        cube[offset + 3] = Float(alpha)
+                        offset += 4
+                    }
+                }
+            }
+            data = cube.withUnsafeBufferPointer { Data(buffer: $0) }
+            cubeLock.lock()
+            if cubeCache.count > 8 { cubeCache.removeAll() }
+            cubeCache[key] = data
+            cubeLock.unlock()
+        }
+        guard let data else { return image }
+        return filtered("CIColorCube", image,
+                        ["inputCubeDimension": 32, "inputCubeData": data])
     }
 
     private static func filtered(_ name: String, _ image: CIImage,
@@ -176,21 +235,28 @@ enum EffectEngine {
                           height: mask.height * compSize.height)
         var maskImage: CIImage
         if mask.shape == "ellipse" {
-            // Radial gradient approximates an ellipse mask.
-            let center = CIVector(x: rect.midX, y: rect.midY)
-            let radius = max(rect.width, rect.height) / 2
+            // Unit circle gradient scaled to the mask rect = true ellipse.
             guard let f = CIFilter(name: "CIRadialGradient", parameters: [
-                "inputCenter": center,
-                "inputRadius0": radius * 0.85,
-                "inputRadius1": radius,
+                "inputCenter": CIVector(x: 0, y: 0),
+                "inputRadius0": 0.85,
+                "inputRadius1": 1.0,
                 "inputColor0": CIColor.white,
                 "inputColor1": CIColor.black
             ]), let out = f.outputImage else { return image }
-            maskImage = out.cropped(to: CGRect(origin: .zero, size: compSize))
+            maskImage = out
+                .transformed(by: CGAffineTransform(scaleX: rect.width / 2, y: rect.height / 2)
+                    .concatenating(CGAffineTransform(translationX: rect.midX, y: rect.midY)))
+                .cropped(to: CGRect(origin: .zero, size: compSize))
         } else {
             maskImage = CIImage(color: .white).cropped(to: rect)
                 .composited(over: CIImage(color: .black)
                     .cropped(to: CGRect(origin: .zero, size: compSize)))
+        }
+        if mask.expansion != 0 {
+            let morph = mask.expansion > 0 ? "CIMorphologyMaximum" : "CIMorphologyMinimum"
+            maskImage = filtered(morph, maskImage,
+                                 ["inputRadius": abs(mask.expansion)])
+                .cropped(to: CGRect(origin: .zero, size: compSize))
         }
         if mask.feather > 0 {
             maskImage = filtered("CIGaussianBlur", maskImage,

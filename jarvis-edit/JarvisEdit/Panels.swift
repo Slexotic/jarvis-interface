@@ -149,6 +149,19 @@ struct TransformPanel: View {
                     .tint(JETheme.accent)
                 Text("\(Int(layer.letterSpacing))").font(.caption.monospacedDigit())
             }
+            HStack {
+                Text("Stroke").foregroundColor(JETheme.textDim)
+                Slider(value: Binding(
+                    get: { layer.textStrokeWidth },
+                    set: { v in store.updateSelected { $0.textStrokeWidth = v } }),
+                       in: 0...16)
+                    .tint(JETheme.accent)
+                Text("\(Int(layer.textStrokeWidth))").font(.caption.monospacedDigit())
+            }
+            Toggle("Drop shadow", isOn: Binding(
+                get: { layer.textShadow },
+                set: { v in store.updateSelected { $0.textShadow = v } }))
+                .foregroundColor(JETheme.textDim)
             ColorPicker("Text colour", selection: Binding(
                 get: { Color(hex: layer.textColorHex) },
                 set: { c in store.updateSelected { $0.textColorHex = c.hexString } }))
@@ -525,11 +538,20 @@ struct EffectControlsPanel: View {
                     Text("Rectangle").tag("rect")
                 }
                 .pickerStyle(.segmented)
-                maskSlider("Mask Width", value: mask.width, range: 0.05...1) { v in
-                    store.updateSelected { $0.mask?.width = v; $0.mask?.x = (1 - v) / 2 }
+                maskSlider("Mask X", value: mask.x, range: -0.5...1) { v in
+                    store.updateSelected { $0.mask?.x = v }
                 }
-                maskSlider("Mask Height", value: mask.height, range: 0.05...1) { v in
-                    store.updateSelected { $0.mask?.height = v; $0.mask?.y = (1 - v) / 2 }
+                maskSlider("Mask Y", value: mask.y, range: -0.5...1) { v in
+                    store.updateSelected { $0.mask?.y = v }
+                }
+                maskSlider("Mask Width", value: mask.width, range: 0.05...1.5) { v in
+                    store.updateSelected { $0.mask?.width = v }
+                }
+                maskSlider("Mask Height", value: mask.height, range: 0.05...1.5) { v in
+                    store.updateSelected { $0.mask?.height = v }
+                }
+                maskSlider("Mask Expansion", value: mask.expansion, range: -100...100) { v in
+                    store.updateSelected { $0.mask?.expansion = v }
                 }
                 maskSlider("Feather", value: mask.feather, range: 0...200) { v in
                     store.updateSelected { $0.mask?.feather = v }
@@ -600,37 +622,41 @@ struct EffectControlsPanel: View {
             }
             if let spec {
                 HStack {
+                    Button {
+                        store.toggleEffectStopwatch(effectID: effect.id, param: "intensity")
+                    } label: {
+                        Image(systemName: "stopwatch")
+                            .foregroundColor(layer.keyframes[JELayer.effectKey(effect.id, "intensity")]?.isEmpty == false
+                                             ? JETheme.accent2 : JETheme.textDim)
+                    }
                     Text(spec.paramName).font(.caption).foregroundColor(JETheme.textDim)
-                        .frame(width: 110, alignment: .leading)
+                        .frame(width: 96, alignment: .leading)
                     Slider(value: Binding(
-                        get: { effect.intensity },
-                        set: { v in
-                            store.updateSelected { l in
-                                if let i = l.effects.firstIndex(where: { $0.id == effect.id }) {
-                                    l.effects[i].intensity = v
-                                }
-                            }
-                        }), in: spec.paramRange)
+                        get: { layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).intensity },
+                        set: { v in store.setEffectValue(effectID: effect.id, param: "intensity", v) }),
+                        in: spec.paramRange)
                         .tint(JETheme.accent)
-                    Text(String(format: "%.1f", effect.intensity))
+                    Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).intensity))
                         .font(.caption.monospacedDigit())
                         .frame(width: 44, alignment: .trailing)
                 }
                 if let secondaryName = spec.secondaryName {
                     HStack {
+                        Button {
+                            store.toggleEffectStopwatch(effectID: effect.id, param: "secondary")
+                        } label: {
+                            Image(systemName: "stopwatch")
+                                .foregroundColor(layer.keyframes[JELayer.effectKey(effect.id, "secondary")]?.isEmpty == false
+                                                 ? JETheme.accent2 : JETheme.textDim)
+                        }
                         Text(secondaryName).font(.caption).foregroundColor(JETheme.textDim)
-                            .frame(width: 110, alignment: .leading)
+                            .frame(width: 96, alignment: .leading)
                         Slider(value: Binding(
-                            get: { effect.secondary },
-                            set: { v in
-                                store.updateSelected { l in
-                                    if let i = l.effects.firstIndex(where: { $0.id == effect.id }) {
-                                        l.effects[i].secondary = v
-                                    }
-                                }
-                            }), in: spec.secondaryRange)
+                            get: { layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).secondary },
+                            set: { v in store.setEffectValue(effectID: effect.id, param: "secondary", v) }),
+                            in: spec.secondaryRange)
                             .tint(JETheme.accent2)
-                        Text(String(format: "%.1f", effect.secondary))
+                        Text(String(format: "%.1f", layer.evaluatedEffect(effect, atLocalTime: store.playhead - layer.start).secondary))
                             .font(.caption.monospacedDigit())
                             .frame(width: 44, alignment: .trailing)
                     }
@@ -794,13 +820,13 @@ struct ExportView: View {
                     .font(.system(size: 44))
                     .foregroundColor(JETheme.accent)
                 Text("\(store.project.name)\n\(store.project.width)×\(store.project.height) · \(store.project.fps)fps · \(String(format: "%.1f", store.project.duration))s")
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(JETheme.textDim)
                 Picker("Codec", selection: $useHEVC) {
                     Text("H.264").tag(false)
                     Text("HEVC (H.265)").tag(true)
                 }
                 .pickerStyle(.segmented)
-                    .multilineTextAlignment(.center)
-                    .foregroundColor(JETheme.textDim)
                 if exporter.isExporting {
                     ProgressView(value: exporter.progress)
                         .tint(JETheme.accent)

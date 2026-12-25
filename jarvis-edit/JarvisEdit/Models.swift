@@ -6,7 +6,7 @@ import CoreGraphics
 // from desktop compositing tutorials so those workflows map onto the phone.
 
 enum LayerKind: String, Codable, CaseIterable {
-    case video, text, adjustment, solid, null
+    case video, text, adjustment, solid, null, image
     var label: String {
         switch self {
         case .video: return "Video"
@@ -14,6 +14,7 @@ enum LayerKind: String, Codable, CaseIterable {
         case .adjustment: return "Adjustment Layer"
         case .solid: return "Solid"
         case .null: return "Null Object"
+        case .image: return "Image"
         }
     }
     var icon: String {
@@ -23,6 +24,7 @@ enum LayerKind: String, Codable, CaseIterable {
         case .adjustment: return "circle.lefthalf.filled"
         case .solid: return "square.fill"
         case .null: return "square.dashed"
+        case .image: return "photo"
         }
     }
 }
@@ -160,6 +162,7 @@ struct JEMask: Codable, Equatable {
     var feather: Double = 40        // pixels
     var invert: Bool = false
     var opacity: Double = 100       // mask opacity %
+    var expansion: Double = 0       // mask expansion px (+grow / -shrink)
 }
 
 struct JEEffect: Codable, Identifiable, Equatable {
@@ -195,6 +198,8 @@ struct JELayer: Codable, Identifiable, Equatable {
     var parentID: UUID? = nil       // parenting: follow a null/other layer
     var motionBlur: Bool = false
     var letterSpacing: Double = 0
+    var textStrokeWidth: Double = 2
+    var textShadow: Bool = true
     var muted: Bool = false
     var volume: Double = 1.0
 
@@ -204,8 +209,13 @@ struct JELayer: Codable, Identifiable, Equatable {
 
     /// Value of a transform property at layer-local time, keyframes applied.
     func value(_ p: TransformProperty, atLocalTime t: Double) -> Double {
-        guard let kfs = keyframes[p.rawValue], !kfs.isEmpty else {
-            return transform.value(for: p)
+        keyframedValue(key: p.rawValue, fallback: transform.value(for: p), atLocalTime: t)
+    }
+
+    /// Generic keyframed value (transform properties and effect params).
+    func keyframedValue(key: String, fallback: Double, atLocalTime t: Double) -> Double {
+        guard let kfs = keyframes[key], !kfs.isEmpty else {
+            return fallback
         }
         let sorted = kfs.sorted { $0.time < $1.time }
         if t <= sorted[0].time { return sorted[0].value }
@@ -218,7 +228,21 @@ struct JELayer: Codable, Identifiable, Equatable {
                 return a.value + (b.value - a.value) * progress
             }
         }
-        return transform.value(for: p)
+        return fallback
+    }
+
+    static func effectKey(_ effectID: UUID, _ param: String) -> String {
+        "fx.\(effectID.uuidString).\(param)"
+    }
+
+    /// Effect with intensity/secondary replaced by keyframed values.
+    func evaluatedEffect(_ effect: JEEffect, atLocalTime t: Double) -> JEEffect {
+        var e = effect
+        e.intensity = keyframedValue(key: Self.effectKey(effect.id, "intensity"),
+                                     fallback: effect.intensity, atLocalTime: t)
+        e.secondary = keyframedValue(key: Self.effectKey(effect.id, "secondary"),
+                                     fallback: effect.secondary, atLocalTime: t)
+        return e
     }
 
     func evaluatedTransform(atLocalTime t: Double) -> JETransform {
@@ -345,6 +369,12 @@ enum EffectCatalog {
         EffectSpec(type: "fadeInOut", name: "Fade In / Out", category: "Transition",
                    paramName: "Fade sec", paramRange: 0.05...2, paramDefault: 0.3,
                    secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
+        EffectSpec(type: "chromaKey", name: "Chroma Key (Keylight-style)", category: "Keying",
+                   paramName: "Tolerance %", paramRange: 1...80, paramDefault: 32,
+                   secondaryName: "Key Hue ° (120=green, 240=blue)", secondaryRange: 0...360, secondaryDefault: 120),
+        EffectSpec(type: "bulge", name: "Bulge / Pinch", category: "Distort",
+                   paramName: "Amount %", paramRange: -100...100, paramDefault: 45,
+                   secondaryName: "Radius", secondaryRange: 50...900, secondaryDefault: 420),
     ]
     static func spec(_ type: String) -> EffectSpec? { all.first { $0.type == type } }
     static var categories: [String] {

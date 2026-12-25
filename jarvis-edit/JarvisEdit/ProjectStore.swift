@@ -6,8 +6,18 @@ import SwiftUI
 /// Owns the project, persistence, media files and all editing operations.
 final class ProjectStore: ObservableObject {
     @Published var project: JEProject {
-        didSet { scheduleSave() }
+        didSet {
+            scheduleSave()
+            recordUndo(from: oldValue)
+        }
     }
+    @Published var canUndo = false
+    @Published var canRedo = false
+    private var undoStack: [JEProject] = []
+    private var redoStack: [JEProject] = []
+    private var applyingHistory = false
+    private var pendingUndoBase: JEProject?
+    private var undoWork: DispatchWorkItem?
     @Published var selectedLayerID: UUID? = nil
     @Published var playhead: Double = 0
     @Published var statusMessage: String = ""
@@ -59,6 +69,60 @@ final class ProjectStore: ObservableObject {
         }
         saveWork = work
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    // MARK: Undo / redo (coalesced snapshots: a slider drag is one step)
+    private func recordUndo(from old: JEProject) {
+        guard !applyingHistory, old != project else { return }
+        if pendingUndoBase == nil { pendingUndoBase = old }
+        undoWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let base = self.pendingUndoBase else { return }
+            self.pendingUndoBase = nil
+            if base != self.project {
+                self.undoStack.append(base)
+                if self.undoStack.count > 60 { self.undoStack.removeFirst() }
+                self.redoStack.removeAll()
+                self.canUndo = true
+                self.canRedo = false
+            }
+        }
+        undoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    private func flushPendingUndo() {
+        undoWork?.cancel()
+        if let base = pendingUndoBase, base != project {
+            undoStack.append(base)
+            redoStack.removeAll()
+        }
+        pendingUndoBase = nil
+    }
+
+    func undo() {
+        flushPendingUndo()
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(project)
+        applyingHistory = true
+        project = previous
+        applyingHistory = false
+        if selectedLayer == nil { selectedLayerID = project.layers.first?.id }
+        canUndo = !undoStack.isEmpty
+        canRedo = true
+        statusMessage = "Undo"
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(project)
+        applyingHistory = true
+        project = next
+        applyingHistory = false
+        if selectedLayer == nil { selectedLayerID = project.layers.first?.id }
+        canUndo = true
+        canRedo = !redoStack.isEmpty
+        statusMessage = "Redo"
     }
 
     func saveNow() {
@@ -126,6 +190,18 @@ final class ProjectStore: ObservableObject {
         }
     }
 
+    func addImageLayer(fileName: String, displayName: String) {
+        var layer = JELayer(name: displayName, kind: .image)
+        layer.mediaFileName = fileName
+        layer.start = playhead
+        layer.duration = 3
+        layer.transform.positionX = Double(project.width) / 2
+        layer.transform.positionY = Double(project.height) / 2
+        project.layers.insert(layer, at: 0)
+        selectedLayerID = layer.id
+        statusMessage = "Added \(displayName)"
+    }
+
     // MARK: Layer creation
     func addTextLayer() {
         var layer = JELayer(name: "Text", kind: .text)
@@ -177,7 +253,7 @@ final class ProjectStore: ObservableObject {
         var copy = layer
         copy.id = UUID()
         copy.name = layer.name + " copy"
-        copy.start = layer.end
+        copy.start = layer.start
         for key in copy.keyframes.keys {
             copy.keyframes[key] = copy.keyframes[key]?.map { kf in
                 var k = kf; k.id = UUID(); return k
@@ -319,6 +395,41 @@ final class ProjectStore: ObservableObject {
             l.effects.append(JEEffect(type: type,
                                       intensity: spec.paramDefault,
                                       secondary: spec.secondaryDefault))
+        }
+    }
+
+    func toggleEffectStopwatch(effectID: UUID, param: String) {
+        guard let layer = selectedLayer,
+              let effect = layer.effects.first(where: { $0.id == effectID }) else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        let key = JELayer.effectKey(effectID, param)
+        let current = param == "intensity" ? effect.intensity : effect.secondary
+        updateSelected { l in
+            if l.keyframes[key]?.isEmpty == false {
+                l.keyframes[key] = nil
+            } else {
+                l.keyframes[key] = [JEKeyframe(time: local, value: current, easing: .easyEase)]
+            }
+        }
+    }
+
+    func setEffectValue(effectID: UUID, param: String, _ v: Double) {
+        guard let layer = selectedLayer else { return }
+        let local = min(max(playhead - layer.start, 0), layer.duration)
+        let key = JELayer.effectKey(effectID, param)
+        updateSelected { l in
+            if var kfs = l.keyframes[key], !kfs.isEmpty {
+                if let idx = kfs.firstIndex(where: { abs($0.time - local) < 0.02 }) {
+                    kfs[idx].value = v
+                } else {
+                    kfs.append(JEKeyframe(time: local, value: v, easing: .easyEase))
+                    kfs.sort { $0.time < $1.time }
+                }
+                l.keyframes[key] = kfs
+            } else if let i = l.effects.firstIndex(where: { $0.id == effectID }) {
+                if param == "intensity" { l.effects[i].intensity = v }
+                else { l.effects[i].secondary = v }
+            }
         }
     }
 

@@ -80,6 +80,10 @@ enum CompositionBuilder {
                 }
             case .text:
                 snapshot.textImage = TextRenderer.render(layer: layer, compSize: project.compSize)
+            case .image:
+                if let fileName = layer.mediaFileName {
+                    snapshot.stillImage = CIImage(contentsOf: mediaURL(fileName))
+                }
             case .adjustment, .solid, .null:
                 break
             }
@@ -138,6 +142,7 @@ struct LayerSnapshot {
     var trackID: CMPersistentTrackID
     var preferredTransform: CGAffineTransform
     var textImage: CGImage?
+    var stillImage: CIImage? = nil
 }
 
 final class JEInstruction: NSObject, AVVideoCompositionInstructionProtocol {
@@ -178,7 +183,7 @@ enum TextRenderer {
                 .foregroundColor: color,
                 .paragraphStyle: paragraph,
                 .strokeColor: UIColor.black.withAlphaComponent(0.55),
-                .strokeWidth: -2.0,
+                .strokeWidth: -max(0, layer.textStrokeWidth),
                 .kern: layer.letterSpacing
             ]
             let text = layer.text as NSString
@@ -190,7 +195,15 @@ enum TextRenderer {
             let rect = CGRect(x: (compSize.width - bounds.width) / 2,
                               y: (compSize.height - bounds.height) / 2,
                               width: bounds.width, height: bounds.height)
-            text.draw(in: rect, withAttributes: attrs)
+            if layer.textShadow, let ctx = UIGraphicsGetCurrentContext() {
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: 6), blur: 14,
+                              color: UIColor.black.withAlphaComponent(0.65).cgColor)
+                text.draw(in: rect, withAttributes: attrs)
+                ctx.restoreGState()
+            } else {
+                text.draw(in: rect, withAttributes: attrs)
+            }
         }
         return image.cgImage
     }
@@ -254,9 +267,10 @@ final class JECompositor: NSObject, AVVideoCompositing {
             guard layer.isActive(at: time) else { continue }
             let local = time - layer.start
 
+            let effects = layer.effects.map { layer.evaluatedEffect($0, atLocalTime: local) }
             if layer.kind == .adjustment {
                 var adjusted = composite
-                for effect in layer.effects where effect.enabled {
+                for effect in effects where effect.enabled {
                     adjusted = EffectEngine.apply(effect, to: adjusted, localTime: local,
                                                   layerDuration: layer.duration, compSize: compSize)
                 }
@@ -282,6 +296,8 @@ final class JECompositor: NSObject, AVVideoCompositing {
                 }
             case .text:
                 if let cg = snapshot.textImage { source = CIImage(cgImage: cg) }
+            case .image:
+                source = snapshot.stillImage
             case .solid:
                 let c = CIColor(color: UIColor(hex: layer.solidColorHex) ?? .black)
                 source = CIImage(color: c).cropped(to: compRect)
@@ -296,7 +312,7 @@ final class JECompositor: NSObject, AVVideoCompositing {
             var shakeOffset = CGPoint.zero
             var fadeOpacity = 1.0
             var spinExtra = 0.0
-            for effect in layer.effects where effect.enabled {
+            for effect in effects where effect.enabled {
                 switch effect.type {
                 case "shake":
                     let step = max(1.0, effect.secondary)
@@ -331,7 +347,7 @@ final class JECompositor: NSObject, AVVideoCompositing {
             }
 
             // Pixel effects (shake/zoom/fade already applied geometrically)
-            for effect in layer.effects where effect.enabled
+            for effect in effects where effect.enabled
             && !["shake", "zoomPunch", "fadeInOut", "slideIn", "spinIn"].contains(effect.type) {
                 img = EffectEngine.apply(effect, to: img, localTime: local,
                                          layerDuration: layer.duration, compSize: compSize)

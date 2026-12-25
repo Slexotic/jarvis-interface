@@ -73,6 +73,7 @@ struct ContentView: View {
     @State private var showExport = false
     @State private var pxPerSecond: Double = 42
     @State private var showGuides = false
+    @State private var dragStart: (x: Double, y: Double)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,14 +99,14 @@ struct ContentView: View {
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
-                      maxSelectionCount: 12, matching: .videos)
+                      maxSelectionCount: 12, matching: .any(of: [.videos, .images]))
         .onChange(of: photoItems) { items in
             guard !items.isEmpty else { return }
             Task { await importPhotos(items) }
             photoItems = []
         }
         .fileImporter(isPresented: $showFileImporter,
-                      allowedContentTypes: [.movie, .audio, .mp3, .mpeg4Audio, .wav],
+                      allowedContentTypes: [.movie, .audio, .mp3, .mpeg4Audio, .wav, .image, .png, .jpeg],
                       allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
                 Task { await importFiles(urls) }
@@ -132,6 +133,16 @@ struct ContentView: View {
             }
             Spacer()
             HStack(spacing: 16) {
+                Button { store.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .disabled(!store.canUndo)
+                .opacity(store.canUndo ? 1 : 0.35)
+                Button { store.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                }
+                .disabled(!store.canRedo)
+                .opacity(store.canRedo ? 1 : 0.35)
                 Button { showPhotoPicker = true } label: {
                     Image(systemName: "photo.on.rectangle.angled")
                 }
@@ -204,6 +215,22 @@ struct ContentView: View {
                 }
             }
             .frame(width: geo.size.width, height: h)
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        guard let layer = store.selectedLayer, w > 0 else { return }
+                        let local = store.playhead - layer.start
+                        if dragStart == nil {
+                            dragStart = (layer.value(.positionX, atLocalTime: local),
+                                         layer.value(.positionY, atLocalTime: local))
+                        }
+                        guard let start = dragStart else { return }
+                        let scale = Double(store.project.width) / Double(w)
+                        store.setPropertyValue(.positionX, start.x + Double(value.translation.width) * scale)
+                        store.setPropertyValue(.positionY, start.y + Double(value.translation.height) * scale)
+                    }
+                    .onEnded { _ in dragStart = nil }
+            )
             }
             .frame(height: 300)
         }
@@ -403,6 +430,16 @@ struct ContentView: View {
                     await store.addVideoLayer(fileName: stored,
                                               displayName: "Clip \(store.project.layers.filter { $0.kind == .video }.count + 1)")
                 }
+            } else if let data = try? await item.loadTransferable(type: Data.self) {
+                // Still image / PNG overlay.
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString + "." + ext)
+                if (try? data.write(to: tmp)) != nil,
+                   let stored = try? store.copyIntoMedia(tmp) {
+                    store.addImageLayer(fileName: stored,
+                                        displayName: "Image \(store.project.layers.filter { $0.kind == .image }.count + 1)")
+                }
             }
         }
     }
@@ -411,8 +448,12 @@ struct ContentView: View {
         for url in urls {
             let ext = url.pathExtension.lowercased()
             let isAudio = ["mp3", "m4a", "wav", "aac", "aiff", "flac"].contains(ext)
+            let isImage = ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff"].contains(ext)
             guard let stored = try? store.copyIntoMedia(url) else { continue }
-            if isAudio {
+            if isImage {
+                store.addImageLayer(fileName: stored,
+                                    displayName: url.deletingPathExtension().lastPathComponent)
+            } else if isAudio {
                 await store.setAudio(fileName: stored, displayName: url.deletingPathExtension().lastPathComponent)
             } else {
                 await store.addVideoLayer(fileName: stored,

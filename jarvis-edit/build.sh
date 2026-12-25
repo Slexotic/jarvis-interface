@@ -29,3 +29,34 @@ mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
 zip -r AE-unsigned.ipa Payload
 echo "Built AE-unsigned.ipa"
+
+# --- Simulator smoke test (best effort; never fails the .ipa build) ---
+# Boots an iPhone simulator, installs, launches, screenshots. Evidence lands
+# in /tmp/ae-sim.png + /tmp/ae-sim.log for the publish step to pick up.
+set +e
+{
+  echo "== simulator smoke test $(date) =="
+  xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
+    -configuration Debug -sdk iphonesimulator \
+    -derivedDataPath build-sim \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    build
+  echo "sim build exit: $?"
+  UDID=$(xcrun simctl list devices available | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
+  echo "simulator UDID: $UDID"
+  if [ -n "$UDID" ]; then
+    xcrun simctl boot "$UDID"
+    xcrun simctl bootstatus "$UDID" -b
+    xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app
+    echo "install exit: $?"
+    xcrun simctl launch "$UDID" com.exotic.afteredit
+    echo "launch exit: $?"
+    sleep 6
+    xcrun simctl io "$UDID" screenshot /tmp/ae-sim.png
+    echo "screenshot exit: $?"
+    xcrun simctl terminate "$UDID" com.exotic.afteredit
+  fi
+  echo "== simulator smoke test done =="
+} > /tmp/ae-sim.log 2>&1
+tail -20 /tmp/ae-sim.log
+exit 0
