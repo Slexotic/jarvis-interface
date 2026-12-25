@@ -96,6 +96,9 @@ struct ContentView: View {
     @State private var dragStart: (x: Double, y: Double)? = nil
     @State private var loopPlayback = false
     @State private var lastRebuildAt = Date.distantPast
+    @State private var rebuildGeneration = 0
+    @State private var lastBuildWarning = ""
+    private let rebuildQueue = DispatchQueue(label: "aecap.preview.rebuild", qos: .userInitiated)
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -134,6 +137,12 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .background || phase == .inactive {
                 store.saveNow()
+            }
+        }
+        .onChange(of: store.panelRequest) { request in
+            if request != nil {
+                activeTool = nil
+                store.panelRequest = nil
             }
         }
         .onChange(of: store.playhead) { newValue in
@@ -280,6 +289,10 @@ struct ContentView: View {
         HStack(spacing: 13) {
             Text(timeString(store.playhead))
                 .font(.caption.monospacedDigit())
+            Button { seek(to: 0); store.playhead = 0 } label: {
+                Image(systemName: "backward.end.fill")
+            }
+            .accessibilityLabel("Go to Start")
             Button { jumpBeat(next: false) } label: {
                 Image(systemName: "chevron.left.to.line")
             }
@@ -396,7 +409,15 @@ struct ContentView: View {
     private func toolSheet(_ tool: CapTool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Text(tool.rawValue).font(.headline)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tool.rawValue).font(.headline)
+                    if !store.statusMessage.isEmpty {
+                        Text(store.statusMessage)
+                            .font(.caption2)
+                            .foregroundColor(JETheme.accent)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer()
                 Text(timeString(store.playhead))
                     .font(.caption.monospacedDigit())
@@ -433,6 +454,21 @@ struct ContentView: View {
                             overlayButton("Delete", "trash") {
                                 store.deleteSelected()
                             }
+                            Menu {
+                                ForEach(["Wipe", "Distort", "Zoom", "Spin", "Flash", "Flicker"], id: \.self) { kind in
+                                    Button(kind) { store.addTransitionPreset(kind) }
+                                }
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 20))
+                                    Text("Transition").font(.caption2)
+                                }
+                                .frame(width: 76)
+                                .padding(.vertical, 12)
+                                .background(JETheme.panelLight)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .foregroundColor(.white)
+                            }
                         }
                         .padding(12)
                     }
@@ -463,7 +499,18 @@ struct ContentView: View {
                     .tint(JETheme.accent)
                     .foregroundColor(.black)
                     .padding(14)
-                    TransformPanel()
+                    if store.selectedLayer?.kind == .text {
+                        TransformPanel()
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "textformat").font(.title2)
+                            Text("Add text, or tap a text clip in the timeline")
+                                .foregroundColor(JETheme.textDim)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(20)
+                    }
                 }
             case .overlay:
                 VStack(spacing: 0) {
@@ -488,6 +535,9 @@ struct ContentView: View {
                             }
                             overlayButton("Text", "textformat") {
                                 store.addTextLayer()
+                            }
+                            overlayButton("Shape", "star") {
+                                store.addShapeLayer()
                             }
                         }
                         .padding(14)
@@ -573,21 +623,38 @@ struct ContentView: View {
         let wasPlaying = isPlaying
         let t = preserveTime ? store.playhead : 0
         let project = store.project
-        // Build off the main thread (asset loading + text rendering),
-        // preview at half resolution; export renders full-res.
-        DispatchQueue.global(qos: .userInitiated).async { [store] in
+        // Build off the main thread on a serial queue (parallel builds
+        // could finish out of order and show stale preview); generation
+        // token drops any build superseded while it ran.
+        rebuildGeneration += 1
+        let generation = rebuildGeneration
+        rebuildQueue.async { [store] in
             let built = CompositionBuilder.build(project: project, renderScale: 0.5) {
                 store.mediaURL($0)
             }
             DispatchQueue.main.async { [self] in
+                guard generation == rebuildGeneration else { return }
                 let item = AVPlayerItem(asset: built.composition)
                 item.videoComposition = built.videoComposition
                 item.audioMix = built.audioMix
                 player.replaceCurrentItem(with: item)
                 seek(to: t)
                 if wasPlaying && isPlaying { player.play() }
-                if let warning = built.warnings.first {
-                    store.statusMessage = warning
+                var warningText = built.warnings.first ?? ""
+                if built.warnings.count > 1 {
+                    warningText += " (+\(built.warnings.count - 1) more)"
+                }
+                if warningText.isEmpty {
+                    if store.statusMessage == lastBuildWarning {
+                        store.statusMessage = ""
+                    }
+                    lastBuildWarning = ""
+                } else if warningText != lastBuildWarning,
+                          store.statusMessage.isEmpty
+                            || store.statusMessage == lastBuildWarning
+                            || Date().timeIntervalSince(store.statusSetAt) > 3 {
+                    store.statusMessage = warningText
+                    lastBuildWarning = warningText
                 }
             }
         }
@@ -679,7 +746,7 @@ struct AdjustSliders: View {
     @EnvironmentObject var store: ProjectStore
 
     var body: some View {
-        if let layer = store.selectedLayer, layer.kind != .null {
+        if let layer = store.selectedLayer, layer.kind != .null, !layer.locked {
             VStack(spacing: 10) {
                 adjustSlider("Brightness", type: "brightnessContrast",
                              param: "intensity", range: -100...100, layer: layer)
@@ -756,6 +823,24 @@ struct AudioSheet: View {
                         Text(String(format: "%.1fs", audio.trimStart))
                             .font(.caption.monospacedDigit())
                     }
+                    HStack {
+                        Text("Fade in").frame(width: 80, alignment: .leading)
+                        Slider(value: Binding(
+                            get: { store.project.audio?.fadeIn ?? 0 },
+                            set: { store.project.audio?.fadeIn = $0 }), in: 0...10)
+                            .tint(JETheme.accent)
+                        Text(String(format: "%.1fs", audio.fadeIn))
+                            .font(.caption.monospacedDigit())
+                    }
+                    HStack {
+                        Text("Fade out").frame(width: 80, alignment: .leading)
+                        Slider(value: Binding(
+                            get: { store.project.audio?.fadeOut ?? 0 },
+                            set: { store.project.audio?.fadeOut = $0 }), in: 0...10)
+                            .tint(JETheme.accent)
+                        Text(String(format: "%.1fs", audio.fadeOut))
+                            .font(.caption.monospacedDigit())
+                    }
                     Text("Drag the song row in the timeline to line the drop up with your edit. Clip volume and mute live in Edit.")
                         .font(.caption)
                         .foregroundColor(JETheme.textDim)
@@ -789,7 +874,7 @@ struct AudioSheet: View {
 struct BeatSheet: View {
     @EnvironmentObject var store: ProjectStore
     var seek: (Double) -> Void
-    @State private var bpm: String = "120"
+    @AppStorage("ae.bpm") private var bpm: String = "120"
 
     var body: some View {
         ScrollView {
@@ -811,6 +896,14 @@ struct BeatSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(JETheme.accent)
                 .foregroundColor(.black)
+                Button {
+                    store.detectBeatsFromSong()
+                } label: {
+                    Label("Auto-Detect Beats from Song", systemImage: "waveform")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
                 HStack(spacing: 12) {
                     Button("Previous Beat") { jump(next: false) }
                         .buttonStyle(.bordered)
@@ -834,6 +927,16 @@ struct BeatSheet: View {
                 }
                 Button("Clear All Beats", role: .destructive) {
                     store.clearBeats()
+                }
+                Divider().background(Color.white.opacity(0.12))
+                Text("Markers & Work Area").font(.headline)
+                HStack(spacing: 12) {
+                    Button("Add Marker") { store.addMarkerAtPlayhead() }
+                        .buttonStyle(.bordered)
+                    Button("Work Start") { store.setWorkAreaStart() }
+                        .buttonStyle(.bordered)
+                    Button("Work End") { store.setWorkAreaEnd() }
+                        .buttonStyle(.bordered)
                 }
                 Spacer()
             }

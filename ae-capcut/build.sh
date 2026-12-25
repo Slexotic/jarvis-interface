@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AE Cap (CapCut-look AfterEdit copy) unsigned .ipa build — mirrors the proven Jarvis Pop route:
+# AE (AfterEdit) unsigned .ipa build — mirrors the proven Jarvis Pop route:
 # XcodeGen generates the project, xcodebuild builds with signing OFF,
 # siboot signs on install. Run on a macOS GitHub Actions runner.
 set -euo pipefail
@@ -13,9 +13,15 @@ if [ ! -f "$ICON_DIR/icon-1024.png" ] && [ -f "$ICON_DIR/icon-1024.png.b64" ]; t
 fi
 
 # --- Pure-logic unit tests (gate: failure fails the build) ---
-echo "== AE Cap unit tests ==" | tee /tmp/aecap-tests.log
-swiftc -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/aecap-tests 2>&1 | tee -a /tmp/aecap-tests.log
-/tmp/aecap-tests 2>&1 | tee -a /tmp/aecap-tests.log
+echo "== AE unit tests ==" | tee /tmp/aecap-tests.log
+if ! swiftc -swift-version 5 -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/aecap-tests >> /tmp/aecap-tests.log 2>&1; then
+  echo "::error::unit test compile failed: $(grep -m5 'error:' /tmp/aecap-tests.log | tr '\n' ' ' | cut -c1-900)"
+  exit 1
+fi
+if ! /tmp/aecap-tests >> /tmp/aecap-tests.log 2>&1; then
+  echo "::error::unit tests failed: $(grep -E '^FAIL' /tmp/aecap-tests.log | head -10 | tr '\n' ' ' | cut -c1-900)"
+  exit 1
+fi
 echo "unit tests passed"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
@@ -28,7 +34,10 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   -configuration Release -sdk iphoneos \
   -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-  build 2>&1 | tee /tmp/aecap-build.log
+  build > /tmp/aecap-build.log 2>&1 || {
+    echo "::error::xcodebuild failed: $(grep -m8 'error:' /tmp/aecap-build.log | tr '\n' ' ' | cut -c1-1200)"
+    exit 1
+  }
 
 # Icon gate: the compiled asset catalog must be in the app bundle.
 # (A malformed AppIcon Contents.json once made actool silently drop the
@@ -38,7 +47,12 @@ if [ ! -f build/Build/Products/Release-iphoneos/JarvisEdit.app/Assets.car ]; the
   ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
   exit 1
 fi
-echo "icon gate passed: Assets.car present"
+if ! ls build/Build/Products/Release-iphoneos/JarvisEdit.app/AppIcon*.png >/dev/null 2>&1; then
+  echo "ICON GATE FAILED: no AppIcon png in JarvisEdit.app"
+  ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
+  exit 1
+fi
+echo "icon gate passed: Assets.car + AppIcon png present"
 
 rm -rf Payload AE-Cap-unsigned.ipa
 mkdir -p Payload
@@ -56,27 +70,49 @@ echo "Built AE-Cap-unsigned.ipa"
     -configuration Debug -sdk iphonesimulator \
     -derivedDataPath build-sim \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-    build
-  echo "sim build exit: $?"
+    build || exit 1
+  echo "sim build exit: 0"
   UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
   if [ -z "$UDID" ]; then
     UDID=$(xcrun simctl list devices available | grep -Eo '\([0-9A-F]{8}-[0-9A-F-]{27}\)' | head -1 | tr -d '()')
   fi
   echo "simulator UDID: $UDID"
-  test -n "$UDID"
+  test -n "$UDID" || exit 1
   xcrun simctl boot "$UDID" || true
-  xcrun simctl bootstatus "$UDID" -b
-  xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app
-  echo "install exit: $?"
-  LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.exotic.afteredit.cap)
+  xcrun simctl bootstatus "$UDID" -b || exit 1
+  xcrun simctl install "$UDID" build-sim/Build/Products/Debug-iphonesimulator/JarvisEdit.app || exit 1
+  echo "install exit: 0"
+  LAUNCH_OUT=$(xcrun simctl launch "$UDID" com.exotic.afteredit.cap) || exit 1
   echo "launch: $LAUNCH_OUT"
   sleep 6
   # App must still be running (not crashed on launch).
-  xcrun simctl spawn "$UDID" launchctl list | grep -i afteredit
-  xcrun simctl io "$UDID" screenshot /tmp/aecap-sim.png
-  echo "screenshot exit: $?"
-  ls -lh /tmp/aecap-sim.png
-  test -s /tmp/aecap-sim.png
+  xcrun simctl spawn "$UDID" launchctl list | grep -E '^[0-9]+[[:space:]].*afteredit' || exit 1
+  xcrun simctl io "$UDID" screenshot /tmp/aecap-sim.png || exit 1
+  echo "screenshot exit: 0"
+  ls -lh /tmp/aecap-sim.png || exit 1
+  test -s /tmp/aecap-sim.png || exit 1
+  xcrun simctl terminate "$UDID" com.exotic.afteredit.cap || true
+  # Every-effect self-test gate: renders the whole catalog in-app.
+  CONTAINER=$(xcrun simctl get_app_container "$UDID" com.exotic.afteredit.cap data) || exit 1
+  rm -f "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log
+  xcrun simctl launch "$UDID" com.exotic.afteredit.cap -aeSelfTest || exit 1
+  # SelfTest writes a RUNNING marker first (stale-log guard), so wait
+  # for the final verdict line, not mere file existence — breaking on
+  # the marker copies "SELFTEST RUNNING" and false-fails the gate.
+  for _ in $(seq 1 120); do
+    if [ -f "$CONTAINER/Documents/selftest.log" ] \
+       && grep -qE 'ALL SELFTESTS PASSED|SELFTEST\(S\) FAILED' \
+            "$CONTAINER/Documents/selftest.log"; then
+      break
+    fi
+    sleep 1
+  done
+  test -f "$CONTAINER/Documents/selftest.log" || exit 1
+  echo "app container: $CONTAINER"
+  cp "$CONTAINER/Documents/selftest.log" /tmp/ae-selftest.log || exit 1
+  cat /tmp/ae-selftest.log
+  grep -q "ALL SELFTESTS PASSED" /tmp/ae-selftest.log || exit 1
+  echo "self-test gate passed"
   xcrun simctl terminate "$UDID" com.exotic.afteredit.cap || true
   # Home-screen screenshot: proves the AE icon renders (not blank/default).
   sleep 3
@@ -85,4 +121,4 @@ echo "Built AE-Cap-unsigned.ipa"
   echo "== simulator launch test PASSED =="
 } > /tmp/aecap-sim.log 2>&1 || { tail -40 /tmp/aecap-sim.log; echo "SIMULATOR TEST FAILED"; exit 1; }
 tail -20 /tmp/aecap-sim.log
-echo "AE Cap build + unit tests + simulator launch: ALL PASSED"
+echo "AE build + unit tests + simulator launch: ALL PASSED"
