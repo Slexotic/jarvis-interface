@@ -4,6 +4,7 @@
 # siboot signs on install. Run on a macOS GitHub Actions runner.
 set -euo pipefail
 cd "$(dirname "$0")"
+trap 'echo "::error::aecap-fail line $LINENO: $(tail -c 900 /tmp/aecap-build.log 2>/dev/null | tr "\n" " ")"' ERR
 
 # App icon ships as base64 text (snapshot pushes are UTF-8 only); decode it.
 ICON_DIR="JarvisEdit/Assets.xcassets/AppIcon.appiconset"
