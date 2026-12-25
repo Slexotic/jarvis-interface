@@ -433,6 +433,37 @@ final class ProjectStore: ObservableObject {
         }
     }
 
+    /// Bake reverse / speed-ramp / freeze into a new clip file and swap it in.
+    func bakeSelected(mode: ClipBaker.Mode, label: String) {
+        guard let layer = selectedLayer, layer.kind == .video,
+              let fileName = layer.mediaFileName else { return }
+        statusMessage = "Baking \(label)…"
+        let source = mediaURL(fileName)
+        let destName = UUID().uuidString + ".mp4"
+        let dest = Self.mediaDir.appendingPathComponent(destName)
+        let fps = project.fps
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ok = ClipBaker.bake(layer: layer, sourceURL: source, destURL: dest,
+                                    fps: fps, mode: mode)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    self.updateLayer(layer.id) { l in
+                        l.mediaFileName = destName
+                        l.trimStart = 0
+                        l.speed = 1
+                        l.sourceDuration = l.duration
+                        l.muted = true
+                        l.name = l.name + " (\(label))"
+                    }
+                    self.statusMessage = "\(label) baked — clip audio not carried over"
+                } else {
+                    self.statusMessage = "Bake failed for \(label)"
+                }
+            }
+        }
+    }
+
     // MARK: Beats
     func addBeatAtPlayhead() {
         if !project.beats.contains(where: { abs($0 - playhead) < 0.03 }) {

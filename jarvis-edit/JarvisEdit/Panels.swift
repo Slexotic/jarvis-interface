@@ -205,6 +205,17 @@ struct TransformPanel: View {
                     .tint(layer.speed == s ? JETheme.accent : .gray)
                 }
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Time Remapping (bake)").font(.caption).foregroundColor(JETheme.textDim)
+                HStack(spacing: 8) {
+                    Button("Reverse") { store.bakeSelected(mode: .reverse, label: "Reverse") }
+                    Button("Ramp In") { store.bakeSelected(mode: .rampIn, label: "Ramp In") }
+                    Button("Ramp Out") { store.bakeSelected(mode: .rampOut, label: "Ramp Out") }
+                    Button("Freeze") { store.bakeSelected(mode: .freeze, label: "Freeze") }
+                }
+                .buttonStyle(.bordered)
+                .font(.caption)
+            }
             HStack {
                 Toggle("Mute clip audio", isOn: Binding(
                     get: { layer.muted },
