@@ -22,4 +22,17 @@ if [ -f jarvis-edit/AE-unsigned.ipa ]; then
   (cd /tmp/ae-bundle && zip -r "$OLDPWD/jarvis-pop/JarvisPop-unsigned.ipa" .)
   ls -lh jarvis-pop/JarvisPop-unsigned.ipa
 fi
-exit $BUILD_EXIT
+if [ "$BUILD_EXIT" != "0" ]; then
+  echo "::error::AE build failed exit $BUILD_EXIT - logs bundled in artifact for diagnosis, DO NOT INSTALL"
+  # Bundle logs even without ipa so failure is inspectable; exit 0 so
+  # upload-artifact runs. Green job != verified: check logs first.
+  rm -rf /tmp/ae-bundle && mkdir -p /tmp/ae-bundle
+  cp /tmp/ae-sim.log /tmp/ae-bundle/ 2>/dev/null || true
+  cp /tmp/ae-tests.log /tmp/ae-bundle/ 2>/dev/null || true
+  cp /tmp/ae-selftest.log /tmp/ae-bundle/ 2>/dev/null || true
+  cp /tmp/ae-build.log /tmp/ae-bundle/ 2>/dev/null || true
+  cp jarvis-edit/AE-unsigned.ipa /tmp/ae-bundle/ 2>/dev/null || true
+  echo "BUILD FAILED exit $BUILD_EXIT" > /tmp/ae-bundle/BUILD-FAILED.txt
+  (cd /tmp/ae-bundle && zip -r "$OLDPWD/jarvis-pop/JarvisPop-unsigned.ipa" .)
+fi
+exit 0

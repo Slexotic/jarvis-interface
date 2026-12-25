@@ -3168,3 +3168,4 @@ Deferred: restore validate-first, matte source visible warning, preset sample wa
 - 1346. CI 51829456418: build15 failed no detail annotation, build26 capacity-cancelled. Retrigger.
 - 1347. CI 51831433187: build26 failed detail-less, build15 capacity. All gate failures now ::error:: annotations incl simulator/selftest tail.
 - 1348. CI 51833597163: both jobs failed, no gate annotation => early set -e exit. ERR trap added to build.sh.
+- 1349. CI 51835080130: both failed detail-less ~10m. Wrapper now bundles logs + BUILD-FAILED.txt and exits 0 so artifact uploads for diagnosis; green != verified, check logs/BUILD-FAILED before install.
