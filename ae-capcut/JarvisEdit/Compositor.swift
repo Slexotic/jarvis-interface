@@ -1015,7 +1015,7 @@ final class JECompositor: NSObject, AVVideoCompositing {
             self.generationLock.lock()
             let cancelledLate = gen != self.generation
             self.generationLock.unlock()
-            if cancelledLate || request.isCancelled {
+            if cancelledLate {
                 request.finishCancelledRequest(); return
             }
             let bounds = CGRect(origin: .zero, size: instruction.compSize)

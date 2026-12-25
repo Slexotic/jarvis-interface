@@ -1735,11 +1735,13 @@ final class ProjectStore: ObservableObject {
                     selectedLayer?.keyframes[$0.rawValue] ?? [],
                     local: local) == nil
         }
-        let existing = axes.compactMap {
-            Self.nearestKeyframeIndex(layer.keyframes[$0.rawValue] ?? [],
-                                      local: local)
-                .map { (layer.keyframes[$0.rawValue] ?? [])[$0].time }
-        }.first
+        var existing: Double? = nil
+        for axis in axes {
+            let track = layer.keyframes[axis.rawValue] ?? []
+            if let ix = Self.nearestKeyframeIndex(track, local: local) {
+                existing = track[ix].time; break
+            }
+        }
         statusMessage = capped
             ? "Keyframe limit reached (2000) for this track"
             : existing.map {

@@ -431,7 +431,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
         // SOLO/MATTE/GUIDE explain the picture; never hide them on
         // selection (150-239pt band drops only SHY/FX OFF/speed).
         let showCriticalBadges = showBadges || selected || width >= 90
-        return ZStack(alignment: .topLeading) {
+        return AnyView(ZStack(alignment: .topLeading) {
             Color.clear.frame(height: 40)
             HStack(spacing: 4) {
                 Image(systemName: layer.kind.icon).font(.caption2).accessibilityHidden(true)
@@ -609,7 +609,7 @@ pxPerSecond = min(max(pxPerSecond, zoomFloor), zoomCap)
             trimHandle(layer, left: false)
                 .offset(x: CGFloat(layer.start * effPx) + max(18, CGFloat(layer.duration * effPx) - 18))
         }
-        .frame(width: contentWidth, height: 40, alignment: .topLeading)
+        .frame(width: contentWidth, height: 40, alignment: .topLeading))
     }
 
     private func keyframeDots(_ layer: JELayer) -> some View {
