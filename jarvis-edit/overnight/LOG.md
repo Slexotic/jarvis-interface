@@ -3166,3 +3166,4 @@ Deferred: restore validate-first, matte source visible warning, preset sample wa
 - 1344. CI 51828100141: type-check timeouts ProjectStore convert + Timeline layerRow. Convert completion extracted to applyConvertedAudio; layer clip extracted to layerClip helper.
 - 1345. CI 51828651960: layerClip type-check timeout; a11y chain extracted to LayerA11y ViewModifier.
 - 1346. CI 51829456418: build15 failed no detail annotation, build26 capacity-cancelled. Retrigger.
+- 1347. CI 51831433187: build26 failed detail-less, build15 capacity. All gate failures now ::error:: annotations incl simulator/selftest tail.

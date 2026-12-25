@@ -42,7 +42,7 @@ if command -v sips >/dev/null 2>&1; then
   IW=$(sips -g pixelWidth "$ICON_DIR/icon-1024.png" 2>/dev/null | awk '/pixelWidth/{print $2}') || IW=""
   IH=$(sips -g pixelHeight "$ICON_DIR/icon-1024.png" 2>/dev/null | awk '/pixelHeight/{print $2}') || IH=""
   if [ "$IW" != "1024" ] || [ "$IH" != "1024" ]; then
-    echo "ICON GATE FAILED: icon-1024.png is ${IW}x${IH}, need 1024x1024"
+    echo "::error::ICON GATE FAILED: icon-1024.png is ${IW}x${IH}, need 1024x1024"
     exit 1
   fi
 fi
@@ -60,12 +60,12 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
 # (A malformed AppIcon Contents.json once made actool silently drop the
 # icon, shipping a blank home-screen icon.)
 if [ ! -f build/Build/Products/Release-iphoneos/JarvisEdit.app/Assets.car ]; then
-  echo "ICON GATE FAILED: Assets.car missing from JarvisEdit.app"
+  echo "::error::ICON GATE FAILED: Assets.car missing from JarvisEdit.app"
   ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
   exit 1
 fi
 if ! ls build/Build/Products/Release-iphoneos/JarvisEdit.app/AppIcon*.png >/dev/null 2>&1; then
-  echo "ICON GATE FAILED: no AppIcon png in JarvisEdit.app"
+  echo "::error::ICON GATE FAILED: no AppIcon png in JarvisEdit.app"
   ls -la build/Build/Products/Release-iphoneos/JarvisEdit.app
   exit 1
 fi
@@ -75,23 +75,23 @@ echo "icon gate passed: Assets.car + AppIcon png present"
 # project.yml declarations (a dropped Photos key crashes on-device).
 APP=build/Build/Products/Release-iphoneos/JarvisEdit.app
 BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist" 2>/dev/null || true)
-[ "$BID" = "com.exotic.afteredit" ] || { echo "PLIST GATE FAILED: bundle id $BID"; exit 1; }
+[ "$BID" = "com.exotic.afteredit" ] || { echo "::error::PLIST GATE FAILED: bundle id $BID"; exit 1; }
 MINOS=$(plutil -extract MinimumOSVersion raw "$APP/Info.plist" 2>/dev/null || true)
-[ "$MINOS" = "16.0" ] || { echo "PLIST GATE FAILED: MinimumOSVersion $MINOS"; exit 1; }
+[ "$MINOS" = "16.0" ] || { echo "::error::PLIST GATE FAILED: MinimumOSVersion $MINOS"; exit 1; }
 PHOTO_ADD=$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$APP/Info.plist" 2>/dev/null || true)
-[ -n "$PHOTO_ADD" ] || { echo "PLIST GATE FAILED: NSPhotoLibraryAddUsageDescription empty"; exit 1; }
+[ -n "$PHOTO_ADD" ] || { echo "::error::PLIST GATE FAILED: NSPhotoLibraryAddUsageDescription empty"; exit 1; }
 EXEC_NAME=$(plutil -extract CFBundleExecutable raw "$APP/Info.plist" 2>/dev/null || true)
-[ -x "$APP/$EXEC_NAME" ] || { echo "PLIST GATE FAILED: executable $EXEC_NAME missing/not executable"; exit 1; }
+[ -x "$APP/$EXEC_NAME" ] || { echo "::error::PLIST GATE FAILED: executable $EXEC_NAME missing/not executable"; exit 1; }
 UTI=$(plutil -extract UTImportedTypeDeclarations.0.UTTypeIdentifier raw "$APP/Info.plist" 2>/dev/null || true)
-[ "$UTI" = "com.exotic.cube" ] || { echo "PLIST GATE FAILED: cube UTI declaration missing ($UTI)"; exit 1; }
+[ "$UTI" = "com.exotic.cube" ] || { echo "::error::PLIST GATE FAILED: cube UTI declaration missing ($UTI)"; exit 1; }
 echo "plist gate passed: $BID iOS $MINOS"
 
 rm -rf Payload AE-unsigned.ipa
 mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/JarvisEdit.app Payload/
 zip -r AE-unsigned.ipa Payload
-unzip -t AE-unsigned.ipa >/dev/null || { echo "IPA GATE FAILED: zip corrupt"; exit 1; }
-unzip -l AE-unsigned.ipa | grep -q 'Payload/JarvisEdit.app/Info.plist' || { echo "IPA GATE FAILED: Info.plist not in Payload"; exit 1; }
+unzip -t AE-unsigned.ipa >/dev/null || { echo "::error::IPA GATE FAILED: zip corrupt"; exit 1; }
+unzip -l AE-unsigned.ipa | grep -q 'Payload/JarvisEdit.app/Info.plist' || { echo "::error::IPA GATE FAILED: Info.plist not in Payload"; exit 1; }
 echo "Built AE-unsigned.ipa"
 
 # --- Simulator launch test (gate: failure fails the build) ---
@@ -100,6 +100,7 @@ echo "Built AE-unsigned.ipa"
 # wrapper so the launch can be eyeballed, not just claimed.
 {
   echo "== simulator launch test $(date) =="
+  trap 'echo "::error::simulator gate failed near line $LINENO: $(tail -5 /tmp/ae-sim.log 2>/dev/null | tr "\n" " " | cut -c1-900)"' ERR
   xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
     -configuration Release -sdk iphonesimulator \
     -derivedDataPath build-sim \
@@ -118,7 +119,7 @@ echo "Built AE-unsigned.ipa"
   # first-run/migration crashes on a reused simulator.
   xcrun simctl uninstall "$UDID" com.exotic.afteredit || true
   if xcrun simctl listapps "$UDID" 2>/dev/null | grep -q 'com.exotic.afteredit'; then
-    echo "SIM GATE FAILED: uninstall left AE installed (clean-state broken)"
+    echo "::error::SIM GATE FAILED: uninstall left AE installed (clean-state broken)"
     exit 1
   fi
   xcrun simctl install "$UDID" build-sim/Build/Products/Release-iphonesimulator/JarvisEdit.app || exit 1
@@ -160,6 +161,6 @@ echo "Built AE-unsigned.ipa"
   xcrun simctl io "$UDID" screenshot /tmp/ae-home.png || true
   ls -lh /tmp/ae-home.png || true
   echo "== simulator launch test PASSED =="
-} > /tmp/ae-sim.log 2>&1 || { tail -40 /tmp/ae-sim.log; echo "SIMULATOR TEST FAILED"; exit 1; }
+} > /tmp/ae-sim.log 2>&1 || { tail -40 /tmp/ae-sim.log; echo "::error::SIMULATOR TEST FAILED: $(grep -iE 'error:|FAIL|crash' /tmp/ae-sim.log /tmp/ae-selftest.log 2>/dev/null | head -8 | tr '\n' ' ' | cut -c1-1100)"; exit 1; }
 tail -20 /tmp/ae-sim.log
 echo "AE build + unit tests + simulator launch: ALL PASSED"
