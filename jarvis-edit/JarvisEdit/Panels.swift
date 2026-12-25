@@ -111,7 +111,18 @@ struct TransformPanel: View {
                     get: { layer.parentID },
                     set: { v in store.updateSelected { $0.parentID = v } })) {
                     Text("None").tag(UUID?.none)
-                    ForEach(store.project.layers.filter { $0.id != layer.id }) { candidate in
+                    ForEach(store.project.layers.filter { candidate in
+                        // Exclude self and descendants (would create a cycle).
+                        guard candidate.id != layer.id else { return false }
+                        var cursor: JELayer? = candidate
+                        var hops = 0
+                        while let c = cursor, hops < 32 {
+                            if c.parentID == layer.id { return false }
+                            cursor = store.project.layers.first { $0.id == c.parentID }
+                            hops += 1
+                        }
+                        return true
+                    }) { candidate in
                         Text(candidate.name).tag(UUID?.some(candidate.id))
                     }
                 }
@@ -184,8 +195,15 @@ struct TransformPanel: View {
                         store.updateSelected { l in
                             // Keep the same source range: duration scales with speed.
                             let sourceLen = l.duration * l.speed
+                            let oldDuration = l.duration
                             l.speed = v
                             l.duration = max(0.1, sourceLen / v)
+                            let factor = l.duration / max(oldDuration, 0.01)
+                            for key in l.keyframes.keys {
+                                l.keyframes[key] = l.keyframes[key]?.map { kf in
+                                    var k = kf; k.time *= factor; return k
+                                }
+                            }
                         }
                     }), in: 0.1...4)
                     .tint(JETheme.accent)
@@ -197,8 +215,15 @@ struct TransformPanel: View {
                     Button(String(format: "%gx", s)) {
                         store.updateSelected { l in
                             let sourceLen = l.duration * l.speed
+                            let oldDuration = l.duration
                             l.speed = s
                             l.duration = max(0.1, sourceLen / s)
+                            let factor = l.duration / max(oldDuration, 0.01)
+                            for key in l.keyframes.keys {
+                                l.keyframes[key] = l.keyframes[key]?.map { kf in
+                                    var k = kf; k.time *= factor; return k
+                                }
+                            }
                         }
                     }
                     .buttonStyle(.bordered)

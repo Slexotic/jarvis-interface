@@ -276,7 +276,8 @@ struct JEProject: Codable, Equatable {
     var duration: Double {
         let layerEnd = layers.map { $0.end }.max() ?? 0
         let audioEnd = audio.map { $0.start + max(0, $0.sourceDuration - $0.trimStart) } ?? 0
-        return max(3, layerEnd, min(audioEnd, layerEnd > 0 ? max(layerEnd, audioEnd) : audioEnd))
+        // Song is trimmed to the comp; it must not extend it with black tail.
+        return layerEnd > 0 ? max(3, layerEnd) : max(3, audioEnd)
     }
 }
 

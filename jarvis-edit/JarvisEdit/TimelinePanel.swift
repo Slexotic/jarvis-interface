@@ -11,6 +11,7 @@ struct TimelinePanel: View {
 
     @State private var pinchBase: Double? = nil
     @State private var waveformPeaks: [Float] = []
+    @State private var dragKeyframeOrigins: [UUID: [String: [JEKeyframe]]] = [:]
     @State private var dragOrigins: [UUID: (start: Double, duration: Double, trim: Double)] = [:]
 
     private var contentWidth: CGFloat {
@@ -297,6 +298,7 @@ struct TimelinePanel: View {
         if let o = dragOrigins[layer.id] { return o }
         let o = (start: layer.start, duration: layer.duration, trim: layer.trimStart)
         dragOrigins[layer.id] = o
+        dragKeyframeOrigins[layer.id] = layer.keyframes
         return o
     }
 
@@ -310,7 +312,7 @@ struct TimelinePanel: View {
                 let newStart = store.snapped(max(0, o.start + delta), excluding: layer.id)
                 store.updateLayer(layer.id) { $0.start = max(0, newStart) }
             }
-            .onEnded { _ in dragOrigins[layer.id] = nil }
+            .onEnded { _ in dragOrigins[layer.id] = nil; dragKeyframeOrigins[layer.id] = nil }
     }
 
     private func trimHandle(_ layer: JELayer, left: Bool) -> some View {
@@ -339,6 +341,18 @@ struct TimelinePanel: View {
                                 l.start = o.start + d
                                 l.duration = o.duration - d
                                 l.trimStart = o.trim + d * l.speed
+                                // Keyframes stay glued to content.
+                                if let originKfs = dragKeyframeOrigins[layer.id] {
+                                    var shifted: [String: [JEKeyframe]] = [:]
+                                    for (key, kfs) in originKfs {
+                                        shifted[key] = kfs.map { kf in
+                                            var k = kf
+                                            k.time = max(0, kf.time - d)
+                                            return k
+                                        }
+                                    }
+                                    l.keyframes = shifted
+                                }
                             } else {
                                 var newDuration = max(0.1, o.duration + delta)
                                 if l.kind == .video, l.sourceDuration > 0 {
@@ -349,7 +363,7 @@ struct TimelinePanel: View {
                             }
                         }
                     }
-                    .onEnded { _ in dragOrigins[layer.id] = nil }
+                    .onEnded { _ in dragOrigins[layer.id] = nil; dragKeyframeOrigins[layer.id] = nil }
             )
     }
 }

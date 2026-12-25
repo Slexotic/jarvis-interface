@@ -116,6 +116,7 @@ enum CompositionBuilder {
             timeRange: CMTimeRange(start: .zero,
                                    duration: CMTime(seconds: totalDuration, preferredTimescale: 600)),
             snapshots: snapshots,
+            allLayers: project.layers,
             compSize: project.compSize,
             trackIDs: trackIDs)
 
@@ -153,11 +154,14 @@ final class JEInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     var passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
 
     let snapshots: [LayerSnapshot]
+    let allLayers: [JELayer]   // parenting lookup incl. hidden/soloed-out parents
     let compSize: CGSize
 
-    init(timeRange: CMTimeRange, snapshots: [LayerSnapshot], compSize: CGSize, trackIDs: [NSNumber]) {
+    init(timeRange: CMTimeRange, snapshots: [LayerSnapshot], allLayers: [JELayer],
+         compSize: CGSize, trackIDs: [NSNumber]) {
         self.timeRange = timeRange
         self.snapshots = snapshots
+        self.allLayers = allLayers
         self.compSize = compSize
         self.requiredSourceTrackIDs = trackIDs
         super.init()
@@ -338,7 +342,7 @@ final class JECompositor: NSObject, AVVideoCompositing {
             var effective = tr
             effective.rotation += spinExtra
             effective = Self.applyParent(effective, layer: layer,
-                                         snapshots: instruction.snapshots, time: time,
+                                         layers: instruction.allLayers, time: time,
                                          compSize: compSize)
             img = Self.transformed(img, transform: effective, compSize: compSize,
                                    extraScale: extraScale, offset: shakeOffset)
@@ -391,14 +395,14 @@ final class JECompositor: NSObject, AVVideoCompositing {
     /// Parenting: child follows parent position/scale/rotation/opacity
     /// (null objects are the usual parent, like the tutorials).
     static func applyParent(_ tr: JETransform, layer: JELayer,
-                            snapshots: [LayerSnapshot], time: Double,
+                            layers: [JELayer], time: Double,
                             compSize: CGSize, depth: Int = 0) -> JETransform {
         guard depth < 6, let parentID = layer.parentID,
-              let parent = snapshots.first(where: { $0.layer.id == parentID })?.layer
+              let parent = layers.first(where: { $0.id == parentID })
         else { return tr }
         let parentLocal = min(max(time - parent.start, 0), parent.duration)
         var p = parent.evaluatedTransform(atLocalTime: parentLocal)
-        p = applyParent(p, layer: parent, snapshots: snapshots, time: time,
+        p = applyParent(p, layer: parent, layers: layers, time: time,
                         compSize: compSize, depth: depth + 1)
         var out = tr
         // Child position is treated as an offset from composition centre,

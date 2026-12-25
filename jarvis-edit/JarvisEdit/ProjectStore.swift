@@ -243,13 +243,16 @@ final class ProjectStore: ObservableObject {
 
     // MARK: Layer operations
     func deleteSelected() {
-        guard let id = selectedLayerID else { return }
+        guard let id = selectedLayerID, selectedLayer?.locked != true else {
+            statusMessage = "Layer is locked"; return
+        }
         project.layers.removeAll { $0.id == id }
         selectedLayerID = project.layers.first?.id
     }
 
     func duplicateSelected() {
-        guard let layer = selectedLayer, let i = layerIndex(layer.id) else { return }
+        guard let layer = selectedLayer, !layer.locked,
+              let i = layerIndex(layer.id) else { return }
         var copy = layer
         copy.id = UUID()
         copy.name = layer.name + " copy"
@@ -259,14 +262,29 @@ final class ProjectStore: ObservableObject {
                 var k = kf; k.id = UUID(); return k
             }
         }
-        copy.effects = copy.effects.map { e in var c = e; c.id = UUID(); return c }
+        var fxIDMap: [UUID: UUID] = [:]
+        copy.effects = copy.effects.map { e in
+            var c = e; c.id = UUID(); fxIDMap[e.id] = c.id; return c
+        }
+        // Remap effect-keyframe keys to the copied effects' new IDs.
+        var remapped: [String: [JEKeyframe]] = [:]
+        for (key, kfs) in copy.keyframes {
+            var newKey = key
+            for (oldID, newID) in fxIDMap where key.contains(oldID.uuidString) {
+                newKey = key.replacingOccurrences(of: oldID.uuidString,
+                                                  with: newID.uuidString)
+            }
+            remapped[newKey] = kfs
+        }
+        copy.keyframes = remapped
         project.layers.insert(copy, at: i)
         selectedLayerID = copy.id
     }
 
     /// Split selected layer at the playhead, keyframes divided correctly.
     func splitSelectedAtPlayhead() {
-        guard let layer = selectedLayer, let i = layerIndex(layer.id) else { return }
+        guard let layer = selectedLayer, !layer.locked,
+              let i = layerIndex(layer.id) else { return }
         let t = playhead
         guard t > layer.start + 0.05, t < layer.end - 0.05 else {
             statusMessage = "Move the playhead inside the clip to split"
@@ -281,10 +299,11 @@ final class ProjectStore: ObservableObject {
         second.duration = layer.duration - local
         second.trimStart = layer.trimStart + local * layer.speed
 
-        for p in TransformProperty.allCases {
-            let key = p.rawValue
+        for key in layer.keyframes.keys {
             guard let kfs = layer.keyframes[key], !kfs.isEmpty else { continue }
-            let valueAtSplit = layer.value(p, atLocalTime: local)
+            let valueAtSplit = layer.keyframedValue(key: key,
+                                                    fallback: kfs[0].value,
+                                                    atLocalTime: local)
             var firstKfs = kfs.filter { $0.time < local }
             firstKfs.append(JEKeyframe(time: local, value: valueAtSplit, easing: .easyEase))
             var secondKfs = [JEKeyframe(time: 0, value: valueAtSplit,
@@ -295,7 +314,20 @@ final class ProjectStore: ObservableObject {
             first.keyframes[key] = firstKfs
             second.keyframes[key] = secondKfs
         }
-        second.effects = second.effects.map { e in var c = e; c.id = UUID(); return c }
+        var splitFxMap: [UUID: UUID] = [:]
+        second.effects = second.effects.map { e in
+            var c = e; c.id = UUID(); splitFxMap[e.id] = c.id; return c
+        }
+        var secondRemapped: [String: [JEKeyframe]] = [:]
+        for (key, kfs) in second.keyframes {
+            var newKey = key
+            for (oldID, newID) in splitFxMap where key.contains(oldID.uuidString) {
+                newKey = key.replacingOccurrences(of: oldID.uuidString,
+                                                  with: newID.uuidString)
+            }
+            secondRemapped[newKey] = kfs
+        }
+        second.keyframes = secondRemapped
         project.layers[i] = first
         project.layers.insert(second, at: i)
         selectedLayerID = second.id
