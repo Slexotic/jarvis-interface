@@ -14,8 +14,14 @@ fi
 
 # --- Pure-logic unit tests (gate: failure fails the build) ---
 echo "== AE unit tests ==" | tee /tmp/ae-tests.log
-swiftc -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/ae-tests 2>&1 | tee -a /tmp/ae-tests.log
-/tmp/ae-tests 2>&1 | tee -a /tmp/ae-tests.log
+if ! swiftc -O JarvisEdit/Models.swift Tests/main.swift -o /tmp/ae-tests >> /tmp/ae-tests.log 2>&1; then
+  echo "::error::unit test compile failed: $(grep -m5 'error:' /tmp/ae-tests.log | tr '\n' ' ' | cut -c1-900)"
+  exit 1
+fi
+if ! /tmp/ae-tests >> /tmp/ae-tests.log 2>&1; then
+  echo "::error::unit tests failed: $(grep -E '^FAIL' /tmp/ae-tests.log | head -10 | tr '\n' ' ' | cut -c1-900)"
+  exit 1
+fi
 echo "unit tests passed"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
@@ -28,7 +34,10 @@ xcodebuild -project JarvisEdit.xcodeproj -scheme JarvisEdit \
   -configuration Release -sdk iphoneos \
   -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-  build 2>&1 | tee /tmp/ae-build.log
+  build > /tmp/ae-build.log 2>&1 || {
+    echo "::error::xcodebuild failed: $(grep -m8 'error:' /tmp/ae-build.log | tr '\n' ' ' | cut -c1-1200)"
+    exit 1
+  }
 
 # Icon gate: the compiled asset catalog must be in the app bundle.
 # (A malformed AppIcon Contents.json once made actool silently drop the
