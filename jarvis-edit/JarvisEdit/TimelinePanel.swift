@@ -10,6 +10,7 @@ struct TimelinePanel: View {
     var seek: (Double) -> Void
 
     @State private var pinchBase: Double? = nil
+    @State private var waveformPeaks: [Float] = []
     @State private var dragOrigins: [UUID: (start: Double, duration: Double, trim: Double)] = [:]
 
     private var contentWidth: CGFloat {
@@ -267,14 +268,25 @@ struct TimelinePanel: View {
     private func audioRow(_ audio: JEAudio) -> some View {
         let dur = max(0.2, min(audio.sourceDuration - audio.trimStart,
                                store.project.duration - audio.start))
-        return HStack(spacing: 4) {
-            Image(systemName: "music.note").font(.caption2)
-            Text(audio.name).font(.caption.bold()).lineLimit(1)
-            Spacer(minLength: 0)
+        return ZStack(alignment: .leading) {
+            WaveformView(peaks: waveformPeaks)
+                .frame(width: max(28, CGFloat(dur * pxPerSecond)), height: 34)
+            HStack(spacing: 4) {
+                Image(systemName: "music.note").font(.caption2)
+                Text(audio.name).font(.caption.bold()).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
         }
-        .padding(.horizontal, 8)
         .frame(width: max(28, CGFloat(dur * pxPerSecond)), height: 34)
         .background(Color(red: 0.14, green: 0.45, blue: 0.30))
+        .task(id: audio.fileName) {
+            let url = store.mediaURL(audio.fileName)
+            let peaks = await Task.detached(priority: .utility) {
+                Waveform.peaks(url: url)
+            }.value
+            waveformPeaks = peaks
+        }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .offset(x: CGFloat(audio.start * pxPerSecond))
         .frame(width: contentWidth, height: 34, alignment: .leading)

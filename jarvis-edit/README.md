@@ -32,17 +32,22 @@ No Adobe code, logos, assets or branding.
   RGB Split, Twirl, Vignette, Grain, Posterize, Mosaic, White Flash,
   Shake, Zoom Punch, Slide In, Spin In, Fade In/Out. Motion-blur toggle
   (directional approximation along frame-to-frame movement).
+- Undo/redo, effect-parameter stopwatch keyframes, chroma key, still-image
+  layers, text stroke/shadow, drag-to-move in the Composition panel, and an
+  audio waveform on the song row.
 - Render Queue export: H.264 or HEVC, highest quality, no watermark,
   save to Photos or share/save to Files. Preview and export share the exact
   same custom CoreImage compositor, so what you see is what renders.
 
 ## Known limits (honest list)
 
-- No time-remap keyframes yet (constant velocity per clip; use split + speed
-  per piece for ramps), no reverse playback, no optical-flow frame blending.
+- Time remapping is bake-based (Reverse / Ramp In / Ramp Out / Freeze render
+  a new clip; baked clips carry no audio). No freeform time-remap keyframe
+  graph, no optical-flow frame blending.
 - No roto brush / AI subject isolation, no pen-tool custom mask paths
-  (rect/ellipse masks only), no chroma key, no 3D camera/layers, no expressions,
-  no third-party plugins, no per-character text animators.
+  (rect/ellipse masks with position/expansion/feather), no 3D camera/layers,
+  no expressions, no third-party plugins, no per-character text animators,
+  no pre-compose/nested comps yet (flat layer stack), no track mattes yet.
 - Heavy effect stacks at 1080×1920 can make preview choppy on iPhone 12;
   export still renders correctly.
 
