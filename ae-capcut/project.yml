@@ -20,6 +20,14 @@ targets:
           - UIInterfaceOrientationPortrait
         NSPhotoLibraryUsageDescription: AE Cap imports the clips you pick for your edits.
         NSPhotoLibraryAddUsageDescription: AE Cap saves your finished edits to Photos.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.exotic.cube
+            UTTypeDescription: Cube 3D LUT
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cube
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.exotic.afteredit.cap
