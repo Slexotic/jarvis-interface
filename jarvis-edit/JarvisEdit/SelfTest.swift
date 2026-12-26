@@ -606,13 +606,11 @@ enum AESelfTest {
         let halfBlend = EffectEngine.blend(white, over: black,
                                            mode: "normal", opacity: 0.5)
         let hb = centerPixel(halfBlend)
-        // Compositing is linear-light (production CIContext working
-        // space): 0.5 linear encodes to ~188 in sRGB bytes, not the
-        // gamma-space 128. Range excludes both no-op white (255)
-        // and double-applied opacity (~0.25 linear = ~137 is the
-        // floor case this guards, so keep the low bound above it).
+        // Gamma-space compositing: half-opacity white over black
+        // is ~128. (Got 64 when blend scaled RGB+alpha in
+        // CIColorMatrix, squaring opacity — aecap94.)
         check("half-opacity blend mid-grey (got \(hb))",
-              hb[3] > 240 && hb[0] > 160 && hb[0] < 215
+              hb[3] > 240 && hb[0] > 90 && hb[0] < 175
                 && abs(hb[0] - hb[1]) <= 12 && abs(hb[1] - hb[2]) <= 12)
 
         // Inverted matte smaller than comp: base must show outside it.

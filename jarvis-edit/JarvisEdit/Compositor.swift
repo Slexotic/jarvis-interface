@@ -1458,13 +1458,14 @@ final class JECompositor: NSObject, AVVideoCompositing {
         }
         let opacity = min(max(tr.opacity / 100 * fadeOpacity, 0), 1)
         if opacity < 0.999 {
-            // Scale premultiplied RGBA: matte strength follows
-            // source opacity/fade like AE.
+            // Alpha only (CIColorMatrix is unpremultiplied; scaling
+            // RGB too squares it): matte strength follows source
+            // opacity/fade like AE.
             if let f = CIFilter(name: "CIColorMatrix", parameters: [
                 kCIInputImageKey: img,
-                "inputRVector": CIVector(x: CGFloat(opacity), y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: CGFloat(opacity), z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(opacity), w: 0),
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(opacity)),
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
             ]), let out = f.outputImage {

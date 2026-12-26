@@ -813,7 +813,7 @@ enum EffectCatalog {
                    secondaryName: nil, secondaryRange: 0...1, secondaryDefault: 0),
         EffectSpec(type: "unsharp", name: "Unsharp Mask", category: "Blur & Sharpen",
                    paramName: "Amount", paramRange: 0...2, paramDefault: 0.7,
-                   secondaryName: "Radius", secondaryRange: 1...40, secondaryDefault: 8),
+                   secondaryName: "Radius", secondaryRange: 1...40, secondaryDefault: 2.5),
         EffectSpec(type: "deepGlow", name: "Deep Glow", category: "Stylize",
                    paramName: "Glow Intensity", paramRange: 0...2, paramDefault: 0.9,
                    secondaryName: "Threshold %", secondaryRange: 0...95, secondaryDefault: 45),
