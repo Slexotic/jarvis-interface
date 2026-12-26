@@ -1052,10 +1052,12 @@ enum EffectEngine {
         if mask.opacity < 99.9 {
             // AE mask opacity: inside fades, outside stays hidden.
             let o = CGFloat(min(max(mask.opacity / 100, 0), 1))
+            // Alpha only: CIColorMatrix works on unpremultiplied
+            // values, so scaling RGB too squares the fade.
             return filtered("CIColorMatrix", maskedResult, [
-                "inputRVector": CIVector(x: o, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: o, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: o, w: 0),
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: o)
             ])
         }
@@ -1068,11 +1070,14 @@ enum EffectEngine {
         var img = image
         let o = CGFloat(min(max(opacity.isFinite ? opacity : 0, 0), 1))
         if o < 0.999 {
-            // CoreImage is premultiplied: scale RGB with alpha or fades brighten.
+            // Alpha only: CIColorMatrix operates on unpremultiplied
+            // values and repremultiplies, so scaling RGB as well
+            // squares opacity (half-opacity white over black
+            // rendered 64, not 128 — SelfTest run aecap94).
             img = filtered("CIColorMatrix", img, [
-                "inputRVector": CIVector(x: o, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: o, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: o, w: 0),
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: o),
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
             ])
