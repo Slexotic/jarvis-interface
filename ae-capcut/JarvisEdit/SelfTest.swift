@@ -74,6 +74,23 @@ enum AESelfTest {
             return Double(total) / Double(samples)
         }
         func differs(_ image: CIImage) -> Bool { diffMetric(image) > 0.6 }
+        // Edge-local effects (unsharp/sharpen) only change a thin
+        // halo at edges; on the flat-block base their whole-frame
+        // MEAN diff is diluted below 0.6 even when the halo is
+        // strong (unsharp measured mean 0.22 at amount 1.3).
+        // Peak per-pixel diff is the honest metric for them.
+        func peakDiffMetric(_ image: CIImage) -> Int {
+            guard let a = baseBytes,
+                  let b = bytes(of: image.cropped(to: rect),
+                                context: context, rect: rect),
+                  a.count == b.count, !a.isEmpty else { return -1 }
+            var peak = 0
+            for i in 0..<a.count {
+                let d = abs(Int(a[i]) - Int(b[i]))
+                if d > peak { peak = d }
+            }
+            return peak
+        }
 
         // Identity checks must prove the render succeeded:
         // !differs also passes when bytes() fails outright.
@@ -166,8 +183,14 @@ enum AESelfTest {
                 // Measured value in the name: a FAIL must say how
                 // close it was, not just that it failed.
                 let metric = diffMetric(out)
-                check("effect \(spec.type) renders a change (diff \(String(format: "%.2f", metric)))",
-                      metric > 0.6)
+                if spec.type == "unsharp" || spec.type == "sharpen" {
+                    let peak = peakDiffMetric(out)
+                    check("effect \(spec.type) renders a change (diff \(String(format: "%.2f", metric)) peak \(peak))",
+                          peak > 12 && metric > 0.05)
+                } else {
+                    check("effect \(spec.type) renders a change (diff \(String(format: "%.2f", metric)))",
+                          metric > 0.6)
+                }
             }
         }
 
