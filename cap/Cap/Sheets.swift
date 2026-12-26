@@ -1,0 +1,1345 @@
+import SwiftUI
+import AVFoundation
+import Speech
+
+struct ToolSheet: View {
+    @EnvironmentObject var store: CapStore
+    var tool: CapTool
+    var onImportPhotos: () -> Void
+    var onImportFiles: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(tool.rawValue).font(.headline)
+                Spacer()
+                if !store.status.isEmpty {
+                    Text(store.status).font(.caption2)
+                        .foregroundColor(CapTheme.accent).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            Divider().background(Color.white.opacity(0.12))
+            ScrollView {
+                Group {
+                    switch tool {
+                    case .edit: EditSheet()
+                    case .audio: AudioSheet(onImportFiles: onImportFiles)
+                    case .text: TextSheet()
+                    case .overlay: OverlaySheet(onImportPhotos: onImportPhotos,
+                                                onImportFiles: onImportFiles)
+                    case .effects: EffectsSheet()
+                    case .filters: FiltersSheet()
+                    case .adjust: AdjustSheet()
+                    case .animation: AnimationSheet()
+                    case .speed: SpeedSheet()
+                    case .keyframe: KeyframeSheet()
+                    case .captions: CaptionsSheet()
+                    case .stickers: StickersSheet()
+                    case .canvas: CanvasSheet()
+                    case .ai: AISheet()
+                    case .project: ProjectSheet()
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .background(CapTheme.sheet.ignoresSafeArea())
+        .foregroundColor(.white)
+    }
+}
+
+// MARK: Shared bits
+struct ChipGrid<T: Identifiable>: View where T: Hashable {
+    var items: [T]
+    var title: (T) -> String
+    var icon: ((T) -> String)? = nil
+    var selected: (T) -> Bool
+    var action: (T) -> Void
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
+            ForEach(items) { item in
+                Button { action(item) } label: {
+                    VStack(spacing: 6) {
+                        if let icon {
+                            Image(systemName: icon(item)).font(.system(size: 20))
+                        }
+                        Text(title(item)).font(.caption2)
+                            .multilineTextAlignment(.center).lineLimit(2)
+                        Text("FREE").font(.system(size: 8, weight: .bold))
+                            .foregroundColor(CapTheme.accent)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(selected(item) ? CapTheme.accent.opacity(0.25)
+                                : CapTheme.panelLight)
+                    .overlay {
+                        if selected(item) {
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(CapTheme.accent, lineWidth: 2)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .foregroundColor(.white)
+                }
+            }
+        }
+    }
+}
+
+struct CapSlider: View {
+    var title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var format = "%.2f"
+    var body: some View {
+        HStack {
+            Text(title).font(.subheadline).frame(width: 108, alignment: .leading)
+            Slider(value: $value, in: range).tint(CapTheme.accent)
+            Text(String(format: format, value))
+                .font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
+        }
+    }
+}
+
+func needClip(_ store: CapStore) -> Bool { store.selectedClip == nil }
+struct SelectClipNote: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "hand.tap").font(.title2)
+            Text("Tap a clip in the timeline first")
+                .foregroundColor(CapTheme.textDim)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 30)
+    }
+}
+
+// MARK: Edit
+struct EditSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                editButton("Split", "scissors") { store.splitSelected() }
+                editButton("Duplicate", "plus.square.on.square") { store.duplicateSelected() }
+                editButton("Delete", "trash") { store.deleteSelected() }
+                editButton("Move ◀", "arrow.left") { store.moveSelectedClip(by: -1) }
+                editButton("Move ▶", "arrow.right") { store.moveSelectedClip(by: 1) }
+            }
+            if let clip = store.selectedClip {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Trim").font(.headline)
+                    CapSlider(title: "Trim start", value: Binding(
+                        get: { clip.trimStart },
+                        set: { v in store.updateClip { $0.trimStart = min(v, $0.sourceDuration - 0.2) } }),
+                        range: 0...max(0.1, clip.sourceDuration - 0.2), format: "%.1fs")
+                    CapSlider(title: "Trim end", value: Binding(
+                        get: { clip.trimEnd ?? clip.sourceDuration },
+                        set: { v in store.updateClip { $0.trimEnd = max(v, $0.trimStart + 0.2) } }),
+                        range: 0.2...max(0.3, clip.sourceDuration), format: "%.1fs")
+                    CapSlider(title: "Volume", value: Binding(
+                        get: { clip.volume },
+                        set: { v in store.updateClip { $0.volume = v; $0.muted = v == 0 } }),
+                        range: 0...1.5)
+                    CapSlider(title: "Scale", value: Binding(
+                        get: { clip.scale },
+                        set: { v in store.updateClip { $0.scale = v } }), range: 0.3...3)
+                    CapSlider(title: "Rotation", value: Binding(
+                        get: { clip.rotation },
+                        set: { v in store.updateClip { $0.rotation = v } }),
+                        range: -180...180, format: "%.0f°")
+                    CapSlider(title: "Opacity", value: Binding(
+                        get: { clip.opacity },
+                        set: { v in store.updateClip { $0.opacity = v } }), range: 0...1)
+                    HStack(spacing: 10) {
+                        toggleChip("Reverse", clip.reverse) {
+                            store.updateClipDiscrete { $0.reverse.toggle() }
+                        }
+                        toggleChip("Freeze", clip.freeze) {
+                            store.updateClipDiscrete { $0.freeze.toggle() }
+                        }
+                        toggleChip("Mute", clip.muted) {
+                            store.updateClipDiscrete { $0.muted.toggle() }
+                        }
+                    }
+                    Text("Mask").font(.headline)
+                    HStack(spacing: 8) {
+                        ForEach(["none", "rect", "ellipse", "split"], id: \.self) { shape in
+                            toggleChip(shape.capitalized, clip.maskShape == shape) {
+                                store.updateClipDiscrete { $0.maskShape = shape }
+                            }
+                        }
+                    }
+                    CapSlider(title: "Mask feather", value: Binding(
+                        get: { clip.maskFeather },
+                        set: { v in store.updateClip { $0.maskFeather = v } }), range: 0...1)
+                }
+                Divider().background(Color.white.opacity(0.12))
+                Text("Transition to next clip").font(.headline)
+                ChipGrid(items: TransitionKind.allCases, title: { $0.rawValue },
+                         icon: { $0.icon },
+                         selected: { clip.transition == $0 }) { kind in
+                    store.updateClipDiscrete { $0.transition = kind }
+                    store.status = "Transition: \(kind.rawValue)"
+                }
+                CapSlider(title: "Duration", value: Binding(
+                    get: { clip.transitionDuration },
+                    set: { v in store.updateClip { $0.transitionDuration = v } }),
+                    range: 0.1...2, format: "%.1fs")
+                Button("Apply transition to all cuts") {
+                    let kind = clip.transition
+                    store.applyToAllClips { $0.transition = kind }
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+            } else {
+                SelectClipNote()
+            }
+        }
+    }
+    private func editButton(_ title: String, _ icon: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 19))
+                Text(title).font(.caption2)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .background(CapTheme.panelLight)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .foregroundColor(.white)
+        }
+    }
+    private func toggleChip(_ title: String, _ on: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.caption.bold())
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(on ? CapTheme.accent : CapTheme.panelLight)
+                .foregroundColor(on ? .black : .white)
+                .clipShape(Capsule())
+        }
+    }
+}
+
+// MARK: Audio
+struct AudioSheet: View {
+    @EnvironmentObject var store: CapStore
+    var onImportFiles: () -> Void
+    @StateObject private var recorder = VoiceRecorder()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Button { onImportFiles() } label: {
+                Label("Add music / sound from Files", systemImage: "music.note")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            if let music = store.project.music {
+                trackControls(title: "Music: \(music.name)", isVoice: false)
+            }
+            if let voice = store.project.voice {
+                trackControls(title: "Voice: \(voice.name)", isVoice: true)
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Sound effects (built in, free)").font(.headline)
+            HStack(spacing: 10) {
+                ForEach(SFXKind.allCases) { sfx in
+                    Button {
+                        Task {
+                            if let name = SFXSynth.make(sfx, in: store.mediaDir) {
+                                await store.setMusic(fileName: name,
+                                                     name: sfx.rawValue, voice: true)
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: sfx.icon).font(.system(size: 19))
+                            Text(sfx.rawValue).font(.caption2)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(CapTheme.panelLight)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .foregroundColor(.white)
+                    }
+                }
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Voiceover").font(.headline)
+            Button {
+                if recorder.isRecording {
+                    recorder.stop { url in
+                        guard let url, let stored = try? store.copyIntoMedia(url) else { return }
+                        Task { await store.setMusic(fileName: stored,
+                                                    name: "Voiceover", voice: true) }
+                    }
+                } else {
+                    recorder.start()
+                }
+            } label: {
+                Label(recorder.isRecording ? "Stop recording" : "Record voiceover",
+                      systemImage: recorder.isRecording ? "stop.circle.fill" : "mic.fill")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(recorder.isRecording ? Color.red : CapTheme.panelLight)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Beat markers").font(.headline)
+            HStack(spacing: 10) {
+                Button("Add beat here") { store.addBeat() }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                Button("Auto-detect beats") { store.autoBeats() }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                Button("Split clips at beats") { splitAtBeats() }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+            }
+            Text("\(store.project.beats.count) beats · clips snap in preview transport")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+    }
+    private func trackControls(title: String, isVoice: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).font(.subheadline.bold()).lineLimit(1)
+                Spacer()
+                Button(role: .destructive) {
+                    store.mutate { if isVoice { $0.voice = nil } else { $0.music = nil } }
+                } label: { Image(systemName: "trash") }
+            }
+            CapSlider(title: "Volume", value: Binding(
+                get: { (isVoice ? store.project.voice : store.project.music)?.volume ?? 0.8 },
+                set: { v in
+                    if isVoice { store.project.voice?.volume = v }
+                    else { store.project.music?.volume = v }
+                    store.save()
+                }), range: 0...1.5)
+            CapSlider(title: "Fade in", value: Binding(
+                get: { (isVoice ? store.project.voice : store.project.music)?.fadeIn ?? 0 },
+                set: { v in
+                    if isVoice { store.project.voice?.fadeIn = v }
+                    else { store.project.music?.fadeIn = v }
+                    store.save()
+                }), range: 0...5, format: "%.1fs")
+            CapSlider(title: "Fade out", value: Binding(
+                get: { (isVoice ? store.project.voice : store.project.music)?.fadeOut ?? 0 },
+                set: { v in
+                    if isVoice { store.project.voice?.fadeOut = v }
+                    else { store.project.music?.fadeOut = v }
+                    store.save()
+                }), range: 0...5, format: "%.1fs")
+            CapSlider(title: "Start at", value: Binding(
+                get: { (isVoice ? store.project.voice : store.project.music)?.start ?? 0 },
+                set: { v in
+                    if isVoice { store.project.voice?.start = v }
+                    else { store.project.music?.start = v }
+                    store.save()
+                }), range: 0...max(1, store.project.duration), format: "%.1fs")
+        }
+    }
+    private func splitAtBeats() {
+        guard !store.project.beats.isEmpty else {
+            store.status = "Add beats first"; return
+        }
+        store.pushUndo()
+        var result: [Clip] = []
+        var acc = 0.0
+        for clip in store.project.clips {
+            let cuts = store.project.beats
+                .filter { $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2 }
+                .map { $0 - acc }.sorted()
+            var points = [0.0] + cuts + [clip.duration]
+            points = Array(Set(points)).sorted()
+            for i in 0..<(points.count - 1) {
+                var piece = clip
+                piece.id = UUID()
+                piece.trimStart = clip.sourceTime(atLocal: points[i])
+                piece.trimEnd = clip.sourceTime(atLocal: points[i + 1])
+                piece.speedCurve = .normal
+                if i < points.count - 2 { piece.transition = .none }
+                result.append(piece)
+            }
+            acc += clip.duration
+        }
+        store.project.clips = result
+        store.save()
+        store.status = "Split into \(result.count) beat clips"
+    }
+}
+
+enum SFXKind: String, CaseIterable, Identifiable {
+    case pop = "Pop", whoosh = "Whoosh", riser = "Riser", impact = "Impact", ding = "Ding"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .pop: return "circle.circle"
+        case .whoosh: return "wind"
+        case .riser: return "arrow.up.right"
+        case .impact: return "burst.fill"
+        case .ding: return "bell.fill"
+        }
+    }
+}
+
+enum SFXSynth {
+    static func make(_ kind: SFXKind, in dir: URL) -> String? {
+        let sampleRate = 44100.0
+        let duration: Double
+        switch kind {
+        case .pop: duration = 0.18
+        case .whoosh: duration = 0.7
+        case .riser: duration = 1.4
+        case .impact: duration = 0.9
+        case .ding: duration = 0.8
+        }
+        let count = Int(sampleRate * duration)
+        var samples = [Int16](repeating: 0, count: count)
+        var seed: UInt64 = 88172645463325252
+        func noise() -> Double {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+            return Double(Int64(bitPattern: seed % 20000)) / 10000 - 1
+        }
+        var smoothed = 0.0
+        for i in 0..<count {
+            let t = Double(i) / sampleRate
+            let p = Double(i) / Double(count)
+            var value = 0.0
+            switch kind {
+            case .pop:
+                value = sin(2 * .pi * (600 - 350 * p) * t) * exp(-p * 9)
+            case .whoosh:
+                smoothed = smoothed * 0.82 + noise() * 0.18
+                value = smoothed * sin(p * .pi) * 1.6
+            case .riser:
+                value = sin(2 * .pi * (180 + 900 * p * p) * t) * p * 0.7
+            case .impact:
+                value = (sin(2 * .pi * 55 * t) * 0.9 + noise() * 0.35) * exp(-p * 5)
+            case .ding:
+                value = (sin(2 * .pi * 1568 * t) + 0.5 * sin(2 * .pi * 2093 * t))
+                    * exp(-p * 6) * 0.6
+            }
+            samples[i] = Int16(min(max(value, -1), 1) * 30000)
+        }
+        let name = "sfx-\(kind.rawValue.lowercased())-\(UUID().uuidString).wav"
+        let url = dir.appendingPathComponent(name)
+        var data = Data()
+        func appendString(_ s: String) { data.append(s.data(using: .ascii)!) }
+        func appendUInt32(_ v: UInt32) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func appendUInt16(_ v: UInt16) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        let byteCount = UInt32(count * 2)
+        appendString("RIFF"); appendUInt32(36 + byteCount); appendString("WAVEfmt ")
+        appendUInt32(16); appendUInt16(1); appendUInt16(1)
+        appendUInt32(UInt32(sampleRate)); appendUInt32(UInt32(sampleRate * 2))
+        appendUInt16(2); appendUInt16(16)
+        appendString("data"); appendUInt32(byteCount)
+        samples.withUnsafeBufferPointer { data.append(Data(buffer: $0)) }
+        do { try data.write(to: url); return name } catch { return nil }
+    }
+}
+
+@MainActor
+final class VoiceRecorder: ObservableObject {
+    @Published var isRecording = false
+    private var recorder: AVAudioRecorder?
+    private var url: URL?
+    func start() {
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            guard granted else { return }
+            Task { @MainActor in self?.begin() }
+        }
+    }
+    private func begin() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default)
+        try? session.setActive(true)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+        ]
+        recorder = try? AVAudioRecorder(url: file, settings: settings)
+        url = file
+        recorder?.record()
+        isRecording = true
+    }
+    func stop(completion: @escaping (URL?) -> Void) {
+        recorder?.stop(); recorder = nil; isRecording = false
+        completion(url)
+    }
+}
+
+// MARK: Text
+struct TextSheet: View {
+    @EnvironmentObject var store: CapStore
+    @State private var ttsText = ""
+    @State private var ttsRate = 0.5
+    @State private var ttsPitch = 1.0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Button { store.addText() } label: {
+                Label("Add text", systemImage: "plus.circle.fill")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            Text("Text templates / styles").font(.headline)
+            ChipGrid(items: TextStylePreset.all, title: { $0.name },
+                     icon: { _ in "textformat" },
+                     selected: { _ in false }) { style in
+                store.addText(style: style)
+            }
+            if let overlay = store.selectedOverlay,
+               overlay.kind == .text || overlay.kind == .caption {
+                overlayEditor(overlay)
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Text to speech").font(.headline)
+            TextField("Type what the voice should say", text: $ttsText, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(2...4)
+            CapSlider(title: "Rate", value: $ttsRate, range: 0.3...0.7)
+            CapSlider(title: "Pitch", value: $ttsPitch, range: 0.5...1.8)
+            Button {
+                let text = ttsText.isEmpty ? (store.selectedOverlay?.text ?? "") : ttsText
+                guard !text.isEmpty else { store.status = "Type text first"; return }
+                Task {
+                    if let name = await TTSEngine.render(text: text, rate: Float(ttsRate),
+                                                         pitch: Float(ttsPitch),
+                                                         in: store.mediaDir) {
+                        await store.setMusic(fileName: name, name: "TTS voice", voice: true)
+                    } else {
+                        store.status = "Text to speech failed"
+                    }
+                }
+                store.status = "Generating voice…"
+            } label: {
+                Label("Generate voiceover", systemImage: "waveform")
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(CapTheme.panelLight)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .foregroundColor(.white)
+            }
+        }
+    }
+    private func overlayEditor(_ overlay: Overlay) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Selected text").font(.headline)
+            TextField("Text", text: Binding(
+                get: { overlay.text },
+                set: { v in store.updateOverlay { $0.text = v } }), axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(1...3)
+            HStack(spacing: 8) {
+                ForEach(["Heavy", "Bold", "Rounded", "Serif", "Mono", "Italic"], id: \.self) { font in
+                    Button(font) { store.updateOverlayDiscrete { $0.fontName = font } }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(overlay.fontName == font ? CapTheme.accent : CapTheme.panelLight)
+                        .foregroundColor(overlay.fontName == font ? .black : .white)
+                        .clipShape(Capsule())
+                }
+            }
+            colorRow(title: "Color", current: overlay.colorHex) { hex in
+                store.updateOverlayDiscrete { $0.colorHex = hex }
+            }
+            colorRow(title: "Stroke", current: overlay.strokeHex) { hex in
+                store.updateOverlayDiscrete { $0.strokeHex = hex }
+            }
+            CapSlider(title: "Size", value: Binding(
+                get: { overlay.fontSize },
+                set: { v in store.updateOverlay { $0.fontSize = v } }),
+                range: 24...220, format: "%.0f")
+            CapSlider(title: "Stroke width", value: Binding(
+                get: { overlay.strokeWidth },
+                set: { v in store.updateOverlay { $0.strokeWidth = v } }),
+                range: 0...14, format: "%.0f")
+            CapSlider(title: "Spacing", value: Binding(
+                get: { overlay.letterSpacing },
+                set: { v in store.updateOverlay { $0.letterSpacing = v } }),
+                range: 0...30, format: "%.0f")
+            positionSliders(overlay)
+            Button(role: .destructive) { store.deleteSelected() } label: {
+                Label("Delete text", systemImage: "trash")
+            }
+        }
+    }
+    func positionSliders(_ overlay: Overlay) -> some View {
+        VStack(spacing: 10) {
+            CapSlider(title: "Position X", value: Binding(
+                get: { overlay.x },
+                set: { v in store.updateOverlay { $0.x = v } }), range: 0...1)
+            CapSlider(title: "Position Y", value: Binding(
+                get: { overlay.y },
+                set: { v in store.updateOverlay { $0.y = v } }), range: 0...1)
+            CapSlider(title: "Scale", value: Binding(
+                get: { overlay.scale },
+                set: { v in store.updateOverlay { $0.scale = v } }), range: 0.2...3)
+            CapSlider(title: "Rotation", value: Binding(
+                get: { overlay.rotation },
+                set: { v in store.updateOverlay { $0.rotation = v } }),
+                range: -180...180, format: "%.0f°")
+            CapSlider(title: "Start", value: Binding(
+                get: { overlay.start },
+                set: { v in store.updateOverlay { $0.start = v } }),
+                range: 0...max(1, store.project.duration), format: "%.1fs")
+            CapSlider(title: "Duration", value: Binding(
+                get: { overlay.duration },
+                set: { v in store.updateOverlay { $0.duration = v } }),
+                range: 0.3...max(1, store.project.duration), format: "%.1fs")
+        }
+    }
+    func colorRow(title: String, current: String,
+                  action: @escaping (String) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.subheadline).frame(width: 60, alignment: .leading)
+            ForEach(["#FFFFFF", "#000000", "#FF1744", "#FFEB3B", "#00E5FF",
+                     "#69F0AE", "#FF80AB", "#FFD54F", "#B388FF"], id: \.self) { hex in
+                Button { action(hex) } label: {
+                    Circle().fill(Color(CapRenderer.color(hex)))
+                        .frame(width: 28, height: 28)
+                        .overlay {
+                            if current == hex {
+                                Circle().stroke(CapTheme.accent, lineWidth: 3)
+                            }
+                        }
+                }
+            }
+        }
+    }
+}
+
+enum TTSEngine {
+    static func render(text: String, rate: Float, pitch: Float, in dir: URL) async -> String? {
+        let name = "tts-\(UUID().uuidString).wav"
+        let url = dir.appendingPathComponent(name)
+        let synthesizer = AVSpeechSynthesizer()
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.rate = rate
+        utterance.pitchMultiplier = pitch
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        return await withCheckedContinuation { continuation in
+            var file: AVAudioFile? = nil
+            var finished = false
+            synthesizer.write(utterance) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+                if pcm.frameLength == 0 {
+                    if !finished { finished = true; continuation.resume(returning: name) }
+                    return
+                }
+                if file == nil {
+                    file = try? AVAudioFile(forWriting: url,
+                                            settings: pcm.format.settings)
+                }
+                try? file?.write(from: pcm)
+            }
+            // Safety timeout.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                if !finished {
+                    finished = true
+                    continuation.resume(returning: FileManager.default.fileExists(atPath: url.path) ? name : nil)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Overlay
+struct OverlaySheet: View {
+    @EnvironmentObject var store: CapStore
+    var onImportPhotos: () -> Void
+    var onImportFiles: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add overlay").font(.headline)
+            HStack(spacing: 10) {
+                overlayButton("Video / Photo", "photo.on.rectangle") { onImportPhotos() }
+                overlayButton("From Files", "folder") { onImportFiles() }
+                overlayButton("Text", "textformat") { store.addText() }
+                overlayButton("Sticker", "face.smiling") {
+                    store.addOverlay(Overlay(kind: .sticker, symbol: "star.fill"))
+                }
+            }
+            Text("Shapes").font(.headline)
+            HStack(spacing: 10) {
+                ForEach([("rect", "square.fill"), ("ellipse", "circle.fill"),
+                         ("triangle", "triangle.fill"), ("line", "minus")], id: \.0) { shape, icon in
+                    overlayButton(shape.capitalized, icon) {
+                        var o = Overlay(kind: .shape, symbol: shape)
+                        o.colorHex = "#00C7D1"
+                        store.addOverlay(o)
+                    }
+                }
+            }
+            Text("Overlays sit on the row under your clips. Tap one in the timeline, then style it in Text / Stickers / Animation / Keyframe.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+    }
+    private func overlayButton(_ title: String, _ icon: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 20))
+                Text(title).font(.caption2).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 14)
+            .background(CapTheme.panelLight)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .foregroundColor(.white)
+        }
+    }
+}
+
+// MARK: Effects / Filters / Adjust
+struct EffectsSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let clip = store.selectedClip {
+                ChipGrid(items: EffectKind.allCases, title: { $0.rawValue },
+                         icon: { $0.icon },
+                         selected: { clip.effect == $0 }) { effect in
+                    store.updateClipDiscrete { $0.effect = effect }
+                }
+                CapSlider(title: "Intensity", value: Binding(
+                    get: { clip.effectAmount },
+                    set: { v in store.updateClip { $0.effectAmount = v } }), range: 0...1)
+                if clip.effect == .chromaKey {
+                    CapSlider(title: "Key hue", value: Binding(
+                        get: { clip.chromaHue },
+                        set: { v in store.updateClip { $0.chromaHue = v } }),
+                        range: 0...360, format: "%.0f°")
+                }
+                Button("Apply effect to all clips") {
+                    let effect = clip.effect, amount = clip.effectAmount
+                    store.applyToAllClips { $0.effect = effect; $0.effectAmount = amount }
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+            } else { SelectClipNote() }
+        }
+    }
+}
+
+struct FiltersSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let clip = store.selectedClip {
+                ChipGrid(items: FilterKind.allCases, title: { $0.rawValue },
+                         icon: { _ in "camera.filters" },
+                         selected: { clip.filter == $0 }) { filter in
+                    store.updateClipDiscrete { $0.filter = filter }
+                }
+                CapSlider(title: "Intensity", value: Binding(
+                    get: { clip.filterAmount },
+                    set: { v in store.updateClip { $0.filterAmount = v } }), range: 0...1)
+                Button("Apply filter to all clips") {
+                    let filter = clip.filter, amount = clip.filterAmount
+                    store.applyToAllClips { $0.filter = filter; $0.filterAmount = amount }
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+            } else { SelectClipNote() }
+        }
+    }
+}
+
+struct AdjustSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let clip = store.selectedClip {
+                adjustSlider("Brightness", clip, \.brightness, -0.5...0.5)
+                adjustSlider("Contrast", clip, \.contrast, 0.5...1.5)
+                adjustSlider("Saturation", clip, \.saturation, 0...2)
+                adjustSlider("Exposure", clip, \.exposure, -2...2)
+                adjustSlider("Temperature", clip, \.temperature, -1...1)
+                adjustSlider("Tint", clip, \.tint, -1...1)
+                adjustSlider("Hue", clip, \.hue, -180...180)
+                adjustSlider("Sharpen", clip, \.sharpen, 0...1)
+                adjustSlider("Vignette", clip, \.vignette, 0...1)
+                adjustSlider("Grain", clip, \.grain, 0...1)
+                adjustSlider("Fade", clip, \.fade, 0...1)
+                HStack(spacing: 10) {
+                    Button("Reset") {
+                        store.updateClipDiscrete { $0.adjust = Adjust() }
+                    }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                    Button("Apply to all clips") {
+                        let adjust = clip.adjust
+                        store.applyToAllClips { $0.adjust = adjust }
+                    }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                }
+            } else { SelectClipNote() }
+        }
+    }
+    private func adjustSlider(_ title: String, _ clip: Clip,
+                              _ keyPath: WritableKeyPath<Adjust, Double>,
+                              _ range: ClosedRange<Double>) -> some View {
+        CapSlider(title: title, value: Binding(
+            get: { clip.adjust[keyPath: keyPath] },
+            set: { v in store.updateClip { $0.adjust[keyPath: keyPath] = v } }),
+            range: range)
+    }
+}
+
+// MARK: Animation / Speed / Keyframe
+struct AnimationSheet: View {
+    @EnvironmentObject var store: CapStore
+    @State private var slot = "In"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                ForEach(["In", "Out", "Combo"], id: \.self) { name in
+                    Button(name) { slot = name }
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .background(slot == name ? CapTheme.accent : CapTheme.panelLight)
+                        .foregroundColor(slot == name ? .black : .white)
+                        .clipShape(Capsule())
+                }
+            }
+            let current = currentAnimation
+            ChipGrid(items: AnimationKind.allCases, title: { $0.rawValue },
+                     icon: { _ in "wand.and.stars" },
+                     selected: { current == $0 }) { kind in
+                apply(kind)
+            }
+            Text("Applies to the selected clip or overlay.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+    }
+    private var currentAnimation: AnimationKind {
+        if let clip = store.selectedClip {
+            switch slot {
+            case "Out": return clip.animationOut
+            case "Combo": return clip.animationCombo
+            default: return clip.animationIn
+            }
+        }
+        if let overlay = store.selectedOverlay {
+            switch slot {
+            case "Out": return overlay.animationOut
+            case "Combo": return overlay.animationCombo
+            default: return overlay.animationIn
+            }
+        }
+        return .none
+    }
+    private func apply(_ kind: AnimationKind) {
+        if store.selectedClip != nil {
+            store.updateClipDiscrete {
+                switch slot {
+                case "Out": $0.animationOut = kind
+                case "Combo": $0.animationCombo = kind
+                default: $0.animationIn = kind
+                }
+            }
+        } else if store.selectedOverlay != nil {
+            store.updateOverlayDiscrete {
+                switch slot {
+                case "Out": $0.animationOut = kind
+                case "Combo": $0.animationCombo = kind
+                default: $0.animationIn = kind
+                }
+            }
+        } else {
+            store.status = "Select a clip or overlay first"
+        }
+    }
+}
+
+struct SpeedSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let clip = store.selectedClip {
+                Text("Normal speed").font(.headline)
+                HStack(spacing: 8) {
+                    ForEach([0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0, 10.0], id: \.self) { speed in
+                        Button(String(format: "%gx", speed)) {
+                            store.updateClipDiscrete {
+                                $0.speed = speed; $0.speedCurve = .normal
+                            }
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 11).padding(.vertical, 8)
+                        .background(abs(clip.speed - speed) < 0.01
+                                    && clip.speedCurve == .normal
+                                    ? CapTheme.accent : CapTheme.panelLight)
+                        .foregroundColor(abs(clip.speed - speed) < 0.01
+                                         && clip.speedCurve == .normal ? .black : .white)
+                        .clipShape(Capsule())
+                    }
+                }
+                CapSlider(title: "Speed", value: Binding(
+                    get: { clip.speed },
+                    set: { v in store.updateClip { $0.speed = v } }),
+                    range: 0.1...10, format: "%.1fx")
+                Text("Curve speed").font(.headline)
+                ChipGrid(items: SpeedCurve.allCases, title: { $0.rawValue },
+                         icon: { _ in "chart.xyaxis.line" },
+                         selected: { clip.speedCurve == $0 }) { curve in
+                    store.updateClipDiscrete { $0.speedCurve = curve }
+                }
+            } else { SelectClipNote() }
+        }
+    }
+}
+
+struct KeyframeSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Keyframes animate position, scale, rotation and opacity between diamond points.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+            HStack(spacing: 10) {
+                Button {
+                    store.addKeyframe()
+                } label: {
+                    Label("Add keyframe at playhead", systemImage: "diamond.fill")
+                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
+                        .background(CapTheme.accent).foregroundColor(.black)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+                Button("Clear") { store.clearKeyframes() }
+                    .buttonStyle(.bordered).tint(.red)
+            }
+            if let clip = store.selectedClip {
+                Text("\(clip.keyframes.count) keyframes on \(clip.name)")
+                    .font(.subheadline)
+                CapSlider(title: "Scale", value: Binding(
+                    get: { clip.scale },
+                    set: { v in store.updateClip { $0.scale = v } }), range: 0.3...3)
+                CapSlider(title: "Rotation", value: Binding(
+                    get: { clip.rotation },
+                    set: { v in store.updateClip { $0.rotation = v } }),
+                    range: -180...180, format: "%.0f°")
+                CapSlider(title: "Opacity", value: Binding(
+                    get: { clip.opacity },
+                    set: { v in store.updateClip { $0.opacity = v } }), range: 0...1)
+                Text("Tip: add a keyframe, move the playhead, change scale/rotation/opacity, add another — Cap animates between them.")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
+            } else if let overlay = store.selectedOverlay {
+                Text("\(overlay.keyframes.count) keyframes on overlay")
+                    .font(.subheadline)
+                TextSheet().positionSliders(overlay)
+            } else { SelectClipNote() }
+        }
+    }
+}
+
+// MARK: Captions
+struct CaptionsSheet: View {
+    @EnvironmentObject var store: CapStore
+    @State private var manualText = ""
+    @State private var busy = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Button {
+                busy = true
+                Task { await autoCaptions(); busy = false }
+            } label: {
+                Label(busy ? "Listening…" : "Auto captions (free)",
+                      systemImage: "captions.bubble.fill")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(busy)
+            Text("Uses speech recognition on your voice/music/clip audio, on-device where available. Captions land on the overlay row — tap to restyle.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+            Divider().background(Color.white.opacity(0.12))
+            Text("Manual caption").font(.headline)
+            TextField("Caption text", text: $manualText)
+                .textFieldStyle(.roundedBorder)
+            Button("Add caption at playhead") {
+                guard !manualText.isEmpty else { return }
+                var o = Overlay(kind: .caption, text: manualText, y: 0.82)
+                o.fontName = "Bold"; o.fontSize = 52
+                o.backgroundHex = "#000000"; o.strokeWidth = 0
+                store.addOverlay(o)
+                manualText = ""
+            }
+            .buttonStyle(.bordered).tint(CapTheme.accent)
+            Button("Restyle all captions (highlight)") {
+                store.pushUndo()
+                for i in store.project.overlays.indices
+                where store.project.overlays[i].kind == .caption {
+                    store.project.overlays[i].backgroundHex = "#FFEB3B"
+                    store.project.overlays[i].colorHex = "#000000"
+                    store.project.overlays[i].fontName = "Heavy"
+                }
+                store.save(); store.status = "Captions restyled"
+            }
+            .buttonStyle(.bordered).tint(CapTheme.accent)
+        }
+    }
+    private func autoCaptions() async {
+        let source: (file: String, offset: Double)?
+        if let voice = store.project.voice {
+            source = (voice.fileName, voice.start)
+        } else if let music = store.project.music {
+            source = (music.fileName, music.start)
+        } else if let clip = store.project.clips.first(where: { !$0.isImage }) {
+            source = (clip.fileName, 0)
+        } else { source = nil }
+        guard let source else {
+            store.status = "Add voice, music or a clip first"; return
+        }
+        let authorized = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status == .authorized)
+            }
+        }
+        guard authorized else {
+            store.status = "Speech permission denied"; return
+        }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              recognizer.isAvailable else {
+            store.status = "Speech recognizer unavailable"; return
+        }
+        let request = SFSpeechURLRecognitionRequest(url: store.mediaURL(source.file))
+        request.shouldReportPartialResults = false
+        let lines: [(start: Double, end: Double, text: String)] =
+            await withCheckedContinuation { continuation in
+                var done = false
+                recognizer.recognitionTask(with: request) { result, error in
+                    guard !done else { return }
+                    if let result, result.isFinal {
+                        done = true
+                        // Group words into ~4-word caption lines.
+                        let segments = result.bestTranscription.segments
+                        var grouped: [(Double, Double, String)] = []
+                        var bucket: [SFTranscriptionSegment] = []
+                        func flush() {
+                            guard let first = bucket.first, let last = bucket.last else { return }
+                            grouped.append((first.timestamp + source.offset,
+                                            last.timestamp + last.duration + source.offset,
+                                            bucket.map(\.substring).joined(separator: " ")))
+                            bucket = []
+                        }
+                        for segment in segments {
+                            bucket.append(segment)
+                            if bucket.count >= 4 { flush() }
+                        }
+                        flush()
+                        continuation.resume(returning: grouped)
+                    } else if error != nil {
+                        done = true
+                        continuation.resume(returning: [])
+                    }
+                }
+            }
+        store.addCaptions(lines)
+    }
+}
+
+// MARK: Stickers
+struct StickersSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Stickers").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 10)], spacing: 10) {
+                ForEach(StickerCatalog.symbols, id: \.self) { symbol in
+                    Button {
+                        var o = Overlay(kind: .sticker, symbol: symbol)
+                        o.colorHex = "#FFD54F"
+                        store.addOverlay(o)
+                    } label: {
+                        Image(systemName: symbol).font(.system(size: 26))
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .foregroundColor(.yellow)
+                    }
+                }
+            }
+            Text("Emoji stickers").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 10)], spacing: 10) {
+                ForEach(StickerCatalog.emoji, id: \.self) { emoji in
+                    Button {
+                        store.addOverlay(Overlay(kind: .sticker,
+                                                 symbol: "emoji:\(emoji)"))
+                    } label: {
+                        Text(emoji).font(.system(size: 28))
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+            if let overlay = store.selectedOverlay, overlay.kind == .sticker {
+                TextSheet().positionSliders(overlay)
+                TextSheet().colorRow(title: "Color", current: overlay.colorHex) { hex in
+                    store.updateOverlayDiscrete { $0.colorHex = hex }
+                }
+                Button(role: .destructive) { store.deleteSelected() } label: {
+                    Label("Delete sticker", systemImage: "trash")
+                }
+            }
+        }
+    }
+}
+
+// MARK: Canvas
+struct CanvasSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Ratio").font(.headline)
+            HStack(spacing: 10) {
+                ForEach(CanvasRatio.allCases) { ratio in
+                    Button(ratio.rawValue) {
+                        store.mutate { $0.ratio = ratio }
+                    }
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(store.project.ratio == ratio
+                                ? CapTheme.accent : CapTheme.panelLight)
+                    .foregroundColor(store.project.ratio == ratio ? .black : .white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            Toggle("Blurred background fill", isOn: Binding(
+                get: { store.project.backgroundBlur },
+                set: { v in store.mutate { $0.backgroundBlur = v } }))
+                .tint(CapTheme.accent)
+            Text("Background color").font(.headline)
+            HStack(spacing: 10) {
+                ForEach(["#000000", "#FFFFFF", "#101018", "#1A237E", "#4A148C",
+                         "#004D40", "#BF360C"], id: \.self) { hex in
+                    Button {
+                        store.mutate { $0.backgroundHex = hex; $0.backgroundBlur = false }
+                    } label: {
+                        Circle().fill(Color(CapRenderer.color(hex)))
+                            .frame(width: 36, height: 36)
+                            .overlay {
+                                if store.project.backgroundHex == hex {
+                                    Circle().stroke(CapTheme.accent, lineWidth: 3)
+                                }
+                            }
+                    }
+                }
+            }
+            Text("Frame rate").font(.headline)
+            HStack(spacing: 10) {
+                ForEach([24, 30, 60], id: \.self) { fps in
+                    Button("\(fps)fps") { store.mutate { $0.fps = fps } }
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(store.project.fps == fps
+                                    ? CapTheme.accent : CapTheme.panelLight)
+                        .foregroundColor(store.project.fps == fps ? .black : .white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+    }
+}
+
+// MARK: AI tools (on-device approximations, honest labels)
+struct AISheet: View {
+    @EnvironmentObject var store: CapStore
+    @State private var script = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("AI tools — free, on-device").font(.headline)
+            aiButton("Remove background (person)", "person.crop.rectangle.badge.plus") {
+                store.updateClipDiscrete { $0.effect = .personCutout }
+                store.status = store.selectedClip == nil
+                    ? "Select a clip first" : "Background removal on"
+            }
+            aiButton("Retouch", "face.smiling") {
+                store.updateClipDiscrete { $0.effect = .retouch }
+            }
+            aiButton("Relight", "lightbulb.fill") {
+                store.updateClipDiscrete { $0.effect = .relight }
+            }
+            aiButton("Auto captions", "captions.bubble.fill") {
+                store.status = "Open Captions → Auto captions"
+            }
+            aiButton("Auto beats + split at beats", "metronome") {
+                store.autoBeats()
+            }
+            aiButton("Long video → shorts (30s parts)", "scissors") {
+                splitIntoShorts()
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Script to video").font(.headline)
+            TextField("One line per scene…", text: $script, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(3...6)
+            Button {
+                scriptToVideo()
+            } label: {
+                Label("Build from script", systemImage: "wand.and.stars")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            Text("Cloud AI generation, AI avatars and big asset libraries need their servers/accounts — Cap does everything that can run free on your phone.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+    }
+    private func aiButton(_ title: String, _ icon: String,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundColor(CapTheme.accent)
+                Text(title).font(.subheadline)
+                Spacer()
+                Text("FREE").font(.caption2.bold()).foregroundColor(CapTheme.accent)
+            }
+            .padding(14)
+            .background(CapTheme.panelLight)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .foregroundColor(.white)
+        }
+    }
+    private func splitIntoShorts() {
+        guard let clip = store.selectedClip,
+              let idx = store.project.clips.firstIndex(where: { $0.id == clip.id })
+        else { store.status = "Select a long clip first"; return }
+        store.pushUndo()
+        var pieces: [Clip] = []
+        var start = clip.trimStart
+        let end = clip.trimEnd ?? clip.sourceDuration
+        while start < end - 0.5 {
+            var piece = clip
+            piece.id = UUID()
+            piece.trimStart = start
+            piece.trimEnd = min(end, start + 30)
+            piece.name = clip.name + " part \(pieces.count + 1)"
+            pieces.append(piece)
+            start += 30
+        }
+        store.project.clips.replaceSubrange(idx...idx, with: pieces)
+        store.save()
+        store.status = "Split into \(pieces.count) shorts"
+    }
+    private func scriptToVideo() {
+        let lines = script.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { store.status = "Write a script first"; return }
+        // Gradient background image clip.
+        let size = CGSize(width: 1080, height: 1920)
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+            let colors = [UIColor(red: 0, green: 0.45, blue: 0.55, alpha: 1).cgColor,
+                          UIColor(red: 0.35, green: 0.15, blue: 0.65, alpha: 1).cgColor]
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors as CFArray, locations: [0, 1])!
+            ctx.cgContext.drawLinearGradient(
+                gradient, start: .zero,
+                end: CGPoint(x: size.width, y: size.height), options: [])
+        }
+        guard let data = image.pngData() else { return }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("script-bg-\(UUID().uuidString).png")
+        try? data.write(to: tmp)
+        guard let stored = try? store.copyIntoMedia(tmp) else { return }
+        Task {
+            await store.addClip(fileName: stored, name: "Script background", isImage: true)
+            store.updateClip { $0.trimEnd = Double(lines.count) * 3 }
+            var t = store.project.duration - Double(lines.count) * 3
+            for line in lines {
+                var o = Overlay(kind: .caption, text: line, start: t, duration: 3, y: 0.5)
+                o.fontName = "Heavy"; o.fontSize = 84
+                o.animationIn = .pop
+                store.project.overlays.append(o)
+                t += 3
+            }
+            store.save()
+            let joined = lines.joined(separator: ". ")
+            if let name = await TTSEngine.render(text: joined, rate: 0.5,
+                                                 pitch: 1, in: store.mediaDir) {
+                await store.setMusic(fileName: name, name: "Script voice", voice: true)
+            }
+            store.status = "Script video built"
+        }
+    }
+}
+
+// MARK: Project
+struct ProjectSheet: View {
+    @EnvironmentObject var store: CapStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TextField("Project name", text: Binding(
+                get: { store.project.name },
+                set: { v in store.project.name = v; store.save() }))
+                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 10) {
+                Button("Save project") { store.saveNamed() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(CapTheme.accent).foregroundColor(.black)
+                Button("New project") { store.newProject() }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+            }
+            if !store.savedProjects.isEmpty {
+                Text("Saved projects").font(.headline)
+                ForEach(store.savedProjects, id: \.self) { name in
+                    Button {
+                        store.openSaved(name)
+                    } label: {
+                        HStack {
+                            Image(systemName: "film").foregroundColor(CapTheme.accent)
+                            Text(name).foregroundColor(.white)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundColor(CapTheme.textDim)
+                        }
+                        .padding(12)
+                        .background(CapTheme.panelLight)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+            Text("Templates").font(.headline)
+            ChipGrid(items: ["Beat Cut", "Glow Edit", "Caption Style",
+                             "Velocity", "Cinematic"],
+                     title: { $0 }, icon: { _ in "square.grid.2x2" },
+                     selected: { _ in false }) { name in
+                applyTemplate(name)
+            }
+            Text("\(store.project.clips.count) clips · \(store.project.overlays.count) overlays · \(String(format: "%.1f", store.project.duration))s")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+    }
+    private func applyTemplate(_ name: String) {
+        store.pushUndo()
+        switch name {
+        case "Beat Cut":
+            for i in store.project.clips.indices {
+                store.project.clips[i].transition = .zoomIn
+                store.project.clips[i].effect = .zoomPunch
+            }
+            store.autoBeats()
+        case "Glow Edit":
+            for i in store.project.clips.indices {
+                store.project.clips[i].filter = .vivid
+                store.project.clips[i].effect = .glow
+                store.project.clips[i].transition = .flashWhite
+            }
+        case "Caption Style":
+            for i in store.project.overlays.indices
+            where store.project.overlays[i].kind == .caption {
+                store.project.overlays[i].backgroundHex = "#FFEB3B"
+                store.project.overlays[i].colorHex = "#000000"
+                store.project.overlays[i].fontName = "Heavy"
+            }
+        case "Velocity":
+            for i in store.project.clips.indices {
+                store.project.clips[i].speedCurve = .montage
+                store.project.clips[i].transition = .whip
+            }
+        default:
+            store.project.ratio = .landscape
+            for i in store.project.clips.indices {
+                store.project.clips[i].filter = .cinema
+                store.project.clips[i].effect = .letterbox
+                store.project.clips[i].transition = .fade
+            }
+        }
+        store.save()
+        store.status = "Template applied: \(name)"
+    }
+}

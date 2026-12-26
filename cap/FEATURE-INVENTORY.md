@@ -1,0 +1,36 @@
+# CapCut feature inventory (researched Dec 2026) → Cap coverage
+
+Sources: capcut.com iOS/Pro pages, 2026 reviews/pricing comparisons
+(Pro $19.99/mo, 1,200 AI credits, 1TB cloud, 4K/60 watermark-free;
+Standard ~$9.99 mobile; premium templates/effects/transitions/music,
+auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
+
+## Core editor
+- Multi-track timeline, trim/split/merge/duplicate/delete/reorder — Cap: main track + overlay/text/sticker/caption rows + music + voice rows; split/duplicate/delete/reorder/trim/speed.
+- Keyframes (position/scale/rotation/opacity) — Cap: clips + overlays, add at playhead, interpolated.
+- Speed: normal 0.1–10x, curve (Montage/Hero/Bullet/Flash/Ramp/Smooth), reverse, freeze — Cap: all.
+- Transitions library — Cap: 19 kinds, duration control, between-clip diamond.
+- Animation In/Out/Combo — Cap: 13 kinds on clips + overlays.
+- Filters / Adjust (brightness contrast saturation exposure temp tint hue sharpen vignette grain fade HSL-ish) — Cap: 20 filters + full adjust sliders, apply-to-all.
+- Effects (video/body) — Cap: 24 effects incl blur/glow/shake/zoom punch/glitch/RGB/old film/light leak/strobe/mirror/kaleidoscope/fisheye/twirl/mosaic/posterize/invert/letterbox/chroma/sharpen/dreamy + retouch/relight/person cutout.
+- Mask (rect/ellipse/split, feather), chroma key, blend via opacity — Cap: mask+feather, chroma hue key, person segmentation cutout (Vision).
+- Canvas ratios 9:16/16:9/1:1/4:5/4:3, background blur/color — Cap: all.
+- Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable via sliders/keyframes.
+- Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
+- Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
+- Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades — Cap: all; SFX synthesized in-app (pop/whoosh/riser/impact) instead of CapCut library.
+- Captions: auto captions (speech), caption styles, manual captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets.
+- Text-to-speech voices — Cap: system voices, rate/pitch, rendered to voice track.
+- Templates — Cap: own template presets (Beat Cut/Glow/Caption/Velocity/Cinematic) applying ratio/filter/effect/transition/text; NOT CapCut's template/asset/music library (copyrighted service content).
+- Auto cut / beat sync — Cap: split-at-beats, auto beat detection.
+- Script to video — Cap: script lines → timed captions + TTS voice + gradient background.
+- Long video to shorts — Cap: split long clip into timed segments tool.
+- Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160, 24/30/60, never watermark, share/save Photos.
+- Projects: save/open/duplicate-ish, autosave — Cap: local saved projects list.
+
+## Honest gaps (cannot honestly replicate in a sideloaded offline app)
+- CapCut's 12M-asset library: their templates, music/SFX catalog, sticker packs, fonts, transitions/effects packs (copyrighted assets + licensed music).
+- Cloud AI generation: Seedance text/image-to-video, AI avatars, AI image generation/inpainting, Edit Pilot agent, AI credits system.
+- 1TB cloud storage / cross-device sync / team collaboration.
+- Camera/motion tracking (manual keyframes instead), vocal isolation, voice cloning, video translator dubbing, AI relight/upscale models (approximated with filters + 4K render), retouch face model (approximated smoothing).
+- Trending template feed / social graph / TikTok account integration.

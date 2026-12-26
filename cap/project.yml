@@ -1,0 +1,32 @@
+name: Cap
+options:
+  bundleIdPrefix: com.exotic
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Cap:
+    type: application
+    platform: iOS
+    sources:
+      - Cap
+    info:
+      path: Cap/Info.plist
+      properties:
+        CFBundleDisplayName: Cap
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryUsageDescription: Cap imports the clips you pick for your edits.
+        NSPhotoLibraryAddUsageDescription: Cap saves your finished edits to Photos.
+        NSMicrophoneUsageDescription: Cap records voiceovers for your edits.
+        NSSpeechRecognitionUsageDescription: Cap creates auto captions from speech in your edit.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exotic.cap
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

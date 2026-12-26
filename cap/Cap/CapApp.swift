@@ -1,0 +1,292 @@
+import SwiftUI
+
+@main
+struct CapApp: App {
+    @StateObject private var store = CapStore()
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(store)
+                .preferredColorScheme(.dark)
+                .onAppear { SelfTest.runIfRequested() }
+        }
+    }
+}
+
+enum CapTheme {
+    static let background = Color.black
+    static let panel = Color(red: 0.09, green: 0.09, blue: 0.10)
+    static let panelLight = Color(red: 0.16, green: 0.16, blue: 0.18)
+    static let sheet = Color(red: 0.11, green: 0.11, blue: 0.12)
+    static let accent = Color(red: 0, green: 0.78, blue: 0.82)   // teal
+    static let textDim = Color(white: 0.62)
+    static let clipBlue = Color(red: 0.10, green: 0.35, blue: 0.75)
+}
+
+struct RootView: View {
+    @EnvironmentObject var store: CapStore
+    @State private var inEditor = false
+    @State private var tab = 0
+
+    var body: some View {
+        Group {
+            if inEditor {
+                EditorView(onClose: { inEditor = false })
+            } else {
+                home
+            }
+        }
+        .background(CapTheme.background.ignoresSafeArea())
+        .foregroundColor(.white)
+    }
+
+    // MARK: Home / start screen (familiar layout, own branding)
+    private var home: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    newProjectButton
+                    quickActions
+                    templatesRow
+                    projectsSection
+                    Spacer(minLength: 30)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+            }
+            bottomNav
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            // Own logo mark: teal rounded square, white scissors-cut "C" play shape.
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(LinearGradient(colors: [CapTheme.accent,
+                                                  Color(red: 0.35, green: 0.4, blue: 1)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "scissors")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            Text("Cap").font(.system(size: 30, weight: .heavy))
+            Spacer()
+            Image(systemName: "magnifyingglass").font(.title3)
+            Image(systemName: "bell").font(.title3)
+            Image(systemName: "gearshape").font(.title3)
+        }
+    }
+
+    private var newProjectButton: some View {
+        Button {
+            store.newProject()
+            inEditor = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "plus")
+                    .font(.system(size: 26, weight: .bold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New project").font(.title3.bold())
+                    Text("Everything free · no watermark")
+                        .font(.caption).opacity(0.85)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 20).padding(.vertical, 22)
+            .background(LinearGradient(
+                colors: [Color(red: 0, green: 0.72, blue: 0.78),
+                         Color(red: 0.30, green: 0.38, blue: 0.98),
+                         Color(red: 0.62, green: 0.25, blue: 0.95)],
+                startPoint: .leading, endPoint: .trailing))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+        }
+    }
+
+    private var quickActions: some View {
+        HStack(spacing: 10) {
+            quickAction("photo.on.rectangle", "Photo editor")
+            quickAction("wand.and.stars", "Auto captions")
+            quickAction("textformat", "Text templates")
+            quickAction("music.note", "Sounds")
+        }
+    }
+    private func quickAction(_ icon: String, _ title: String) -> some View {
+        Button { inEditor = true } label: {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 22))
+                    .foregroundColor(CapTheme.accent)
+                Text(title).font(.caption2).multilineTextAlignment(.center)
+                    .foregroundColor(.white)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(CapTheme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private var templatesRow: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Templates").font(.headline)
+                Spacer()
+                Text("All free").font(.caption).foregroundColor(CapTheme.accent)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    templateCard("Beat Cut", "metronome",
+                                 [Color.purple, Color.blue])
+                    templateCard("Glow Edit", "sparkles",
+                                 [Color.orange, Color.pink])
+                    templateCard("Caption Style", "captions.bubble",
+                                 [Color.teal, Color.green])
+                    templateCard("Velocity", "gauge.with.dots.needle.67percent",
+                                 [Color.red, Color.orange])
+                    templateCard("Cinematic", "film",
+                                 [Color.indigo, Color.black])
+                }
+            }
+        }
+    }
+    private func templateCard(_ title: String, _ icon: String, _ colors: [Color]) -> some View {
+        Button {
+            store.newProject()
+            store.project.name = title
+            inEditor = true
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(LinearGradient(colors: colors,
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 118, height: 158)
+                    Image(systemName: icon)
+                        .font(.system(size: 34))
+                        .foregroundColor(.white.opacity(0.92))
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Text("FREE").font(.caption2.bold())
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(CapTheme.accent)
+                                .foregroundColor(.black)
+                                .clipShape(Capsule())
+                            Spacer()
+                        }
+                        .padding(8)
+                    }
+                    .frame(width: 118, height: 158)
+                }
+                Text(title).font(.subheadline).foregroundColor(.white)
+            }
+        }
+    }
+
+    private var projectsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Projects").font(.headline)
+                Spacer()
+                if !store.project.clips.isEmpty {
+                    Button("Continue editing") { inEditor = true }
+                        .font(.caption.bold()).foregroundColor(CapTheme.accent)
+                }
+            }
+            if store.project.clips.isEmpty && store.savedProjects.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "film.stack")
+                        .font(.largeTitle).foregroundColor(CapTheme.textDim)
+                    Text("No projects yet")
+                        .foregroundColor(CapTheme.textDim)
+                    Text("Tap New project to start your first edit")
+                        .font(.caption).foregroundColor(CapTheme.textDim)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 34)
+                .background(CapTheme.panel)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            } else {
+                if !store.project.clips.isEmpty {
+                    projectRow(name: store.project.name,
+                               detail: "\(store.project.clips.count) clips · \(timeText(store.project.duration)) · \(store.project.ratio.rawValue)") {
+                        inEditor = true
+                    }
+                }
+                ForEach(store.savedProjects, id: \.self) { name in
+                    projectRow(name: name, detail: "Saved project") {
+                        store.openSaved(name)
+                        inEditor = true
+                    }
+                }
+            }
+        }
+    }
+    private func projectRow(name: String, detail: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(LinearGradient(colors: [CapTheme.clipBlue, .purple],
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 54, height: 72)
+                    Image(systemName: "play.fill").foregroundColor(.white)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.subheadline.bold()).foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(detail).font(.caption).foregroundColor(CapTheme.textDim)
+                }
+                Spacer()
+                Image(systemName: "ellipsis").foregroundColor(CapTheme.textDim)
+            }
+            .padding(12)
+            .background(CapTheme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private var bottomNav: some View {
+        HStack {
+            navItem(0, "scissors", "Edit")
+            navItem(1, "square.grid.2x2", "Templates")
+            navItem(2, "plus.circle.fill", "Create")
+            navItem(3, "tray", "Inbox")
+            navItem(4, "person.crop.circle", "Me")
+        }
+        .padding(.top, 10).padding(.bottom, 6)
+        .background(CapTheme.panel)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+        }
+    }
+    private func navItem(_ index: Int, _ icon: String, _ title: String) -> some View {
+        Button {
+            tab = index
+            if index == 2 { store.newProject(); inEditor = true }
+            if index == 0, !store.project.clips.isEmpty { inEditor = true }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: index == 2 ? 30 : 21,
+                                  weight: tab == index ? .bold : .regular))
+                    .foregroundColor(index == 2 ? CapTheme.accent
+                                     : (tab == index ? .white : CapTheme.textDim))
+                Text(title).font(.caption2)
+                    .foregroundColor(tab == index ? .white : CapTheme.textDim)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func timeText(_ t: Double) -> String {
+        String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
+    }
+}

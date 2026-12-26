@@ -1,0 +1,614 @@
+import SwiftUI
+import AVFoundation
+import PhotosUI
+import UniformTypeIdentifiers
+
+enum CapTool: String, CaseIterable, Identifiable {
+    case edit = "Edit", audio = "Audio", text = "Text", overlay = "Overlay"
+    case effects = "Effects", filters = "Filters", adjust = "Adjust"
+    case animation = "Animation", speed = "Speed", keyframe = "Keyframe"
+    case captions = "Captions", stickers = "Stickers", canvas = "Canvas"
+    case ai = "AI tools", project = "Project"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .edit: return "scissors"
+        case .audio: return "music.note"
+        case .text: return "textformat"
+        case .overlay: return "square.stack.3d.up"
+        case .effects: return "sparkles"
+        case .filters: return "camera.filters"
+        case .adjust: return "slider.horizontal.3"
+        case .animation: return "wand.and.stars"
+        case .speed: return "gauge.with.dots.needle.67percent"
+        case .keyframe: return "diamond"
+        case .captions: return "captions.bubble"
+        case .stickers: return "face.smiling"
+        case .canvas: return "rectangle.dashed"
+        case .ai: return "brain"
+        case .project: return "folder"
+        }
+    }
+}
+
+struct MovieFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + "." + ext)
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return MovieFile(url: dest)
+        }
+    }
+}
+
+struct EditorView: View {
+    @EnvironmentObject var store: CapStore
+    var onClose: () -> Void
+    @StateObject private var exporter = CapExporter()
+    @State private var activeTool: CapTool? = nil
+    @State private var showExport = false
+    @State private var showPhotoPicker = false
+    @State private var showFileImporter = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var pendingImport: String? = nil
+    @State private var isPlaying = false
+    @State private var previewImage: UIImage? = nil
+    @State private var playTimer: Timer? = nil
+    @State private var audioPlayer: AVPlayer? = nil
+    @State private var pxPerSecond: Double = 46
+    @State private var renderGeneration = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            preview
+            transport
+            timeline
+            toolRow
+        }
+        .background(Color.black.ignoresSafeArea())
+        .foregroundColor(.white)
+        .overlay(alignment: .bottom) {
+            if !store.status.isEmpty {
+                Text(store.status).font(.caption)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 86)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onAppear { renderPreview() }
+        .onChange(of: store.project) { _ in renderPreview() }
+        .onChange(of: store.playhead) { _ in if !isPlaying { renderPreview() } }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
+                      maxSelectionCount: 20, matching: .any(of: [.videos, .images]))
+        .onChange(of: photoItems) { items in
+            guard !items.isEmpty else { return }
+            Task { await importPhotos(items) }
+            photoItems = []
+        }
+        .fileImporter(isPresented: $showFileImporter,
+                      allowedContentTypes: [.movie, .audio, .mp3, .mpeg4Audio,
+                                            .wav, .image, .png, .jpeg],
+                      allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                Task { await importFiles(urls) }
+            }
+        }
+        .sheet(isPresented: $showExport) {
+            ExportSheet(exporter: exporter).environmentObject(store)
+                .presentationDetents([.height(430), .large])
+        }
+        .sheet(item: $activeTool, onDismiss: {
+            if pendingImport == "photos" { showPhotoPicker = true }
+            if pendingImport == "files" { showFileImporter = true }
+            pendingImport = nil
+        }) { tool in
+            ToolSheet(tool: tool,
+                      onImportPhotos: { pendingImport = "photos"; activeTool = nil },
+                      onImportFiles: { pendingImport = "files"; activeTool = nil })
+                .environmentObject(store)
+                .presentationDetents([.height(380), .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: Header — back, undo/redo, title, teal Export pill
+    private var header: some View {
+        HStack(spacing: 16) {
+            Button { pause(); store.save(); onClose() } label: {
+                Image(systemName: "chevron.left").font(.headline)
+            }
+            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(!store.canUndo).opacity(store.canUndo ? 1 : 0.35)
+            Button { store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(!store.canRedo).opacity(store.canRedo ? 1 : 0.35)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(store.project.name).font(.subheadline.bold()).lineLimit(1)
+                Text("\(store.project.ratio.rawValue) · \(store.project.fps)fps · FREE")
+                    .font(.caption2).foregroundColor(CapTheme.accent)
+            }
+            Spacer()
+            Button {
+                pause(); showExport = true
+            } label: {
+                Text("Export").font(.subheadline.bold())
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    // MARK: Preview
+    private var preview: some View {
+        GeometryReader { geo in
+            let size = store.project.ratio.size
+            let aspect = CGFloat(size.w) / CGFloat(size.h)
+            let w = min(geo.size.width, geo.size.height * aspect)
+            let h = w / aspect
+            ZStack {
+                Color.black
+                if let previewImage {
+                    Image(uiImage: previewImage)
+                        .resizable().scaledToFit()
+                        .frame(width: w, height: h)
+                }
+                if store.project.clips.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 44)).foregroundColor(CapTheme.accent)
+                        Text("Add clips to start").font(.headline)
+                        Button("Add video / photo") { showPhotoPicker = true }
+                            .buttonStyle(.borderedProminent)
+                            .tint(CapTheme.accent).foregroundColor(.black)
+                        Button("Import from Files") { showFileImporter = true }
+                            .font(.caption).foregroundColor(CapTheme.textDim)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onTapGesture { if !store.project.clips.isEmpty { togglePlay() } }
+        }
+        .frame(height: 300)
+    }
+
+    private var transport: some View {
+        HStack(spacing: 16) {
+            Text(timeText(store.playhead)).font(.caption.monospacedDigit())
+            Button { seek(0) } label: { Image(systemName: "backward.end.fill") }
+            Button { step(-1) } label: { Image(systemName: "backward.frame.fill") }
+            Button { togglePlay() } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 30))
+            }
+            Button { step(1) } label: { Image(systemName: "forward.frame.fill") }
+            Button {
+                store.addBeat()
+            } label: { Image(systemName: "metronome") }
+            Spacer()
+            Text(timeText(store.project.duration))
+                .font(.caption.monospacedDigit()).foregroundColor(CapTheme.textDim)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+    private func timeText(_ t: Double) -> String {
+        let total = Int(t * 10)
+        return String(format: "%d:%02d.%d", total / 600, (total / 10) % 60, total % 10)
+    }
+    private func step(_ direction: Int) {
+        seek(store.playhead + Double(direction) / Double(max(1, store.project.fps)))
+    }
+    private func seek(_ t: Double) {
+        store.playhead = min(max(t, 0), max(0, store.project.duration))
+        renderPreview()
+    }
+
+    // MARK: Timeline — clips, transition diamonds, overlay + audio rows, fixed playhead
+    private var timeline: some View {
+        GeometryReader { geo in
+            let centerX = geo.size.width / 2
+            ScrollView(.horizontal, showsIndicators: false) {
+                ZStack(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ruler
+                        clipRow
+                        overlayRow
+                        audioRow
+                    }
+                    .padding(.leading, centerX)
+                    .padding(.trailing, centerX)
+                    .padding(.top, 6)
+                }
+            }
+            .overlay(alignment: .top) {
+                // Fixed white playhead line in the center.
+                Rectangle().fill(Color.white).frame(width: 2)
+                    .frame(maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        pause()
+                        let delta = -Double(value.translation.width) / pxPerSecond
+                        seek(dragStartTime + delta)
+                    }
+                    .onEnded { _ in dragStartTime = store.playhead }
+            )
+            .onAppear { dragStartTime = store.playhead }
+        }
+        .frame(maxHeight: .infinity)
+        .background(CapTheme.panel.opacity(0.55))
+    }
+    @State private var dragStartTime = 0.0
+
+    private var ruler: some View {
+        let duration = max(store.project.duration, 10)
+        return ZStack(alignment: .topLeading) {
+            ForEach(0...Int(duration), id: \.self) { sec in
+                VStack(spacing: 1) {
+                    Rectangle().fill(Color.white.opacity(0.35))
+                        .frame(width: 1, height: sec % 5 == 0 ? 9 : 5)
+                    if sec % 5 == 0 {
+                        Text("\(sec)s").font(.system(size: 8))
+                            .foregroundColor(CapTheme.textDim)
+                    }
+                }
+                .offset(x: Double(sec) * pxPerSecond)
+            }
+            ForEach(store.project.beats, id: \.self) { beat in
+                Circle().fill(CapTheme.accent).frame(width: 5, height: 5)
+                    .offset(x: beat * pxPerSecond - 2, y: 14)
+            }
+        }
+        .frame(width: duration * pxPerSecond, height: 22, alignment: .topLeading)
+    }
+
+    private var clipRow: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(store.project.clips.enumerated()), id: \.element.id) { index, clip in
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(LinearGradient(colors: [CapTheme.clipBlue,
+                                                      Color(red: 0.35, green: 0.25, blue: 0.8)],
+                                             startPoint: .leading, endPoint: .trailing))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 3) {
+                            Image(systemName: clip.isImage ? "photo" : "film")
+                                .font(.system(size: 9))
+                            Text(clip.name).font(.system(size: 10, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        Text(String(format: "%.1fs", clip.duration))
+                            .font(.system(size: 9)).opacity(0.85)
+                        if clip.speed != 1 || clip.speedCurve != .normal {
+                            Text(clip.speedCurve == .normal
+                                 ? String(format: "%.1fx", clip.speed)
+                                 : clip.speedCurve.rawValue)
+                                .font(.system(size: 8, weight: .bold))
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(6)
+                    if store.selectedClipID == clip.id {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.white, lineWidth: 2.5)
+                    }
+                }
+                .frame(width: max(34, clip.duration * pxPerSecond), height: 62)
+                .onTapGesture {
+                    store.selectedClipID = clip.id
+                    store.selectedOverlayID = nil
+                    seek(store.project.clipStart(index))
+                }
+                // Transition diamond between clips.
+                if index < store.project.clips.count - 1 {
+                    Button {
+                        store.selectedClipID = clip.id
+                        store.selectedOverlayID = nil
+                        activeTool = .edit
+                        store.status = "Pick a transition in Edit"
+                    } label: {
+                        ZStack {
+                            Rectangle().fill(Color.white)
+                                .frame(width: 20, height: 20)
+                                .rotationEffect(.degrees(45))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            Image(systemName: clip.transition == .none
+                                  ? "plus" : clip.transition.icon)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.black)
+                        }
+                        .frame(width: 26, height: 62)
+                    }
+                }
+            }
+            Button { showPhotoPicker = true } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "plus").font(.headline)
+                    Text("Add").font(.caption2)
+                }
+                .frame(width: 52, height: 62)
+                .background(CapTheme.panelLight)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .foregroundColor(.white)
+            }
+            .padding(.leading, 6)
+        }
+    }
+
+    private var overlayRow: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(store.project.overlays) { overlay in
+                HStack(spacing: 3) {
+                    Image(systemName: overlay.kind == .text || overlay.kind == .caption
+                          ? "textformat" : "face.smiling")
+                        .font(.system(size: 9))
+                    Text(overlay.kind == .sticker ? overlay.symbol : overlay.text)
+                        .font(.system(size: 10)).lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .frame(width: max(34, overlay.duration * pxPerSecond), height: 26,
+                       alignment: .leading)
+                .background(overlay.kind == .caption ? Color.orange.opacity(0.85)
+                            : Color.purple.opacity(0.85))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if store.selectedOverlayID == overlay.id {
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.white, lineWidth: 2)
+                    }
+                }
+                .offset(x: overlay.start * pxPerSecond)
+                .onTapGesture {
+                    store.selectedOverlayID = overlay.id
+                    store.selectedClipID = nil
+                    seek(overlay.start)
+                    activeTool = overlay.kind == .sticker ? .stickers : .text
+                }
+            }
+        }
+        .frame(width: max(10, store.project.duration * pxPerSecond), height: 28,
+               alignment: .topLeading)
+    }
+
+    private var audioRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let music = store.project.music {
+                audioBar(icon: "music.note", name: music.name,
+                         start: music.start, color: Color.teal.opacity(0.85))
+            }
+            if let voice = store.project.voice {
+                audioBar(icon: "mic.fill", name: voice.name,
+                         start: voice.start, color: Color.green.opacity(0.8))
+            }
+            if store.project.music == nil && store.project.voice == nil {
+                Button { activeTool = .audio } label: {
+                    Label("Add audio", systemImage: "music.note")
+                        .font(.caption)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(CapTheme.panelLight)
+                        .clipShape(Capsule()).foregroundColor(.white)
+                }
+            }
+        }
+    }
+    private func audioBar(icon: String, name: String, start: Double, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 10))
+            Text(name).font(.system(size: 10)).lineLimit(1)
+            // Waveform-ish bars.
+            HStack(spacing: 1.5) {
+                ForEach(0..<24, id: \.self) { i in
+                    Rectangle().fill(Color.white.opacity(0.75))
+                        .frame(width: 2, height: CGFloat(4 + (i * 7) % 12))
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: max(80, store.project.duration * pxPerSecond), height: 26,
+               alignment: .leading)
+        .background(color)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .offset(x: start * pxPerSecond)
+    }
+
+    // MARK: Bottom tool row
+    private var toolRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(CapTool.allCases) { tool in
+                    Button { activeTool = tool } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: tool.icon).font(.system(size: 21))
+                            Text(tool.rawValue).font(.caption2)
+                        }
+                        .frame(width: 58).padding(.vertical, 10)
+                        .foregroundColor(.white)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+        .background(Color.black)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
+        }
+    }
+
+    // MARK: Playback / preview rendering
+    private func renderPreview() {
+        renderGeneration += 1
+        let generation = renderGeneration
+        let project = store.project
+        let t = store.playhead
+        Task.detached(priority: .userInitiated) {
+            let image = CapRenderer.shared.frame(
+                project: project, at: t, scale: 0.35) { name in
+                    FileManager.default.urls(for: .documentDirectory,
+                                             in: .userDomainMask)[0]
+                        .appendingPathComponent("media").appendingPathComponent(name)
+                }
+            await MainActor.run {
+                if generation == renderGeneration { previewImage = image }
+            }
+        }
+    }
+    private func togglePlay() {
+        if isPlaying { pause() } else { play() }
+    }
+    private func play() {
+        guard store.project.duration > 0 else { return }
+        if store.playhead >= store.project.duration - 0.05 { store.playhead = 0 }
+        isPlaying = true
+        // Audio preview from the shared audio composition.
+        let composition = CapExporter.audioComposition(project: store.project) {
+            store.mediaURL($0)
+        }
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: composition))
+        player.seek(to: CMTime(seconds: store.playhead, preferredTimescale: 600))
+        player.play()
+        audioPlayer = player
+        playTimer?.invalidate()
+        playTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+            Task { @MainActor in
+                store.playhead += 1.0 / 30
+                if store.playhead >= store.project.duration {
+                    pause(); store.playhead = store.project.duration
+                }
+                renderPreview()
+            }
+        }
+    }
+    private func pause() {
+        isPlaying = false
+        playTimer?.invalidate(); playTimer = nil
+        audioPlayer?.pause(); audioPlayer = nil
+        dragStartTime = store.playhead
+    }
+
+    // MARK: Import
+    private func importPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            let isImage = item.supportedContentTypes.contains { $0.conforms(to: .image) }
+            if !isImage, let movie = try? await item.loadTransferable(type: MovieFile.self) {
+                if let stored = try? store.copyIntoMedia(movie.url) {
+                    await store.addClip(fileName: stored,
+                                        name: "Clip \(store.project.clips.count + 1)",
+                                        isImage: false)
+                }
+            } else if isImage, let data = try? await item.loadTransferable(type: Data.self) {
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString + "." + ext)
+                if (try? data.write(to: tmp)) != nil,
+                   let stored = try? store.copyIntoMedia(tmp) {
+                    await store.addClip(fileName: stored,
+                                        name: "Photo \(store.project.clips.count + 1)",
+                                        isImage: true)
+                }
+            }
+        }
+        renderPreview()
+    }
+    private func importFiles(_ urls: [URL]) async {
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            let isAudio = ["mp3", "m4a", "wav", "aac", "aiff", "flac"].contains(ext)
+            let isImage = ["png", "jpg", "jpeg", "heic", "gif", "webp"].contains(ext)
+            guard let stored = try? store.copyIntoMedia(url) else { continue }
+            let name = url.deletingPathExtension().lastPathComponent
+            if isAudio {
+                await store.setMusic(fileName: stored, name: name)
+            } else {
+                await store.addClip(fileName: stored, name: name, isImage: isImage)
+            }
+        }
+        renderPreview()
+    }
+}
+
+// MARK: - Export sheet
+struct ExportSheet: View {
+    @EnvironmentObject var store: CapStore
+    @ObservedObject var exporter: CapExporter
+    @State private var resolution = 1080
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Export").font(.title3.bold())
+            Text("No watermark · everything free")
+                .font(.caption).foregroundColor(CapTheme.accent)
+            HStack(spacing: 10) {
+                ForEach([720, 1080, 2160], id: \.self) { res in
+                    Button {
+                        resolution = res
+                    } label: {
+                        Text(res == 2160 ? "4K" : "\(res)p")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .background(resolution == res ? CapTheme.accent : CapTheme.panelLight)
+                            .foregroundColor(resolution == res ? .black : .white)
+                            .clipShape(Capsule())
+                    }
+                }
+                Spacer()
+                Text("\(store.project.fps)fps").foregroundColor(CapTheme.textDim)
+            }
+            if exporter.isExporting {
+                ProgressView(value: exporter.progress)
+                    .tint(CapTheme.accent)
+                Text("\(Int(exporter.progress * 100))%")
+                    .font(.caption.monospacedDigit())
+            }
+            if !exporter.status.isEmpty {
+                Text(exporter.status).font(.caption).foregroundColor(CapTheme.textDim)
+            }
+            Button {
+                Task {
+                    await exporter.export(project: store.project,
+                                          resolution: resolution) {
+                        store.mediaURL($0)
+                    }
+                }
+            } label: {
+                Text(exporter.isExporting ? "Rendering…" : "Export video")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                    .background(CapTheme.accent).foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(exporter.isExporting || store.project.clips.isEmpty)
+            if let url = exporter.exportedURL {
+                HStack(spacing: 10) {
+                    Button { exporter.saveToPhotos() } label: {
+                        Label("Save to Photos", systemImage: "photo.badge.plus")
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    ShareLink(item: url) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                .foregroundColor(.white)
+            }
+            Spacer()
+        }
+        .padding(20)
+        .background(CapTheme.sheet.ignoresSafeArea())
+        .foregroundColor(.white)
+    }
+}

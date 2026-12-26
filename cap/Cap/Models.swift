@@ -1,0 +1,379 @@
+import Foundation
+
+// Cap — original video editor. No third-party code, assets or branding.
+// Everything is free: no paywall, no watermark, no locked features.
+
+enum CanvasRatio: String, Codable, CaseIterable, Identifiable {
+    case portrait = "9:16", landscape = "16:9", square = "1:1", feed = "4:5", classic = "4:3"
+    var id: String { rawValue }
+    var size: (w: Int, h: Int) {
+        switch self {
+        case .portrait: return (1080, 1920)
+        case .landscape: return (1920, 1080)
+        case .square: return (1080, 1080)
+        case .feed: return (1080, 1350)
+        case .classic: return (1440, 1080)
+        }
+    }
+}
+
+enum TransitionKind: String, Codable, CaseIterable, Identifiable {
+    case none = "None", fade = "Fade", dissolve = "Dissolve"
+    case slideLeft = "Slide Left", slideRight = "Slide Right"
+    case slideUp = "Slide Up", slideDown = "Slide Down"
+    case zoomIn = "Zoom In", zoomOut = "Zoom Out", blur = "Blur"
+    case flashWhite = "Flash White", flashBlack = "Flash Black"
+    case glitch = "Glitch", spin = "Spin", whip = "Whip"
+    case bounce = "Bounce", dipBlack = "Dip Black", dipWhite = "Dip White"
+    case shake = "Shake", rgbSplit = "RGB Split"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .none: return "minus.circle"
+        case .fade, .dissolve: return "circle.lefthalf.filled"
+        case .slideLeft: return "arrow.left"
+        case .slideRight: return "arrow.right"
+        case .slideUp: return "arrow.up"
+        case .slideDown: return "arrow.down"
+        case .zoomIn: return "plus.magnifyingglass"
+        case .zoomOut: return "minus.magnifyingglass"
+        case .blur: return "drop.fill"
+        case .flashWhite: return "sun.max.fill"
+        case .flashBlack: return "moon.fill"
+        case .glitch, .rgbSplit: return "waveform.path"
+        case .spin: return "arrow.triangle.2.circlepath"
+        case .whip: return "wind"
+        case .bounce: return "arrow.up.and.down"
+        case .dipBlack, .dipWhite: return "rectangle.lefthalf.inset.filled"
+        case .shake: return "iphone.radiowaves.left.and.right"
+        }
+    }
+}
+
+enum FilterKind: String, Codable, CaseIterable, Identifiable {
+    case none = "Original", vivid = "Vivid", cinema = "Cinema", tealOrange = "Teal Orange"
+    case faded = "Faded Film", cold = "Cold", warm = "Warm", mono = "Mono"
+    case noir = "Noir", sepia = "Sepia", golden = "Golden Hour", neon = "Neon"
+    case pastel = "Pastel", moody = "Moody", bright = "Bright", retro = "Retro"
+    case ice = "Ice", sunset = "Sunset", forest = "Forest", rose = "Rose"
+    var id: String { rawValue }
+    /// brightness, contrast, saturation, temperature shift
+    var grade: (b: Double, c: Double, s: Double, t: Double) {
+        switch self {
+        case .none: return (0, 1, 1, 0)
+        case .vivid: return (0.02, 1.15, 1.45, 0)
+        case .cinema: return (-0.02, 1.2, 0.85, -0.05)
+        case .tealOrange: return (0, 1.18, 1.2, 0.12)
+        case .faded: return (0.08, 0.82, 0.75, 0.05)
+        case .cold: return (0, 1.05, 0.9, -0.25)
+        case .warm: return (0.03, 1.05, 1.15, 0.25)
+        case .mono: return (0, 1.1, 0, 0)
+        case .noir: return (-0.05, 1.45, 0, 0)
+        case .sepia: return (0.02, 1.0, 0.35, 0.35)
+        case .golden: return (0.05, 1.08, 1.3, 0.35)
+        case .neon: return (0, 1.25, 1.8, -0.1)
+        case .pastel: return (0.1, 0.85, 0.8, 0.05)
+        case .moody: return (-0.08, 1.25, 0.8, -0.08)
+        case .bright: return (0.12, 0.95, 1.15, 0)
+        case .retro: return (0.04, 0.9, 0.85, 0.18)
+        case .ice: return (0.05, 1.0, 0.75, -0.35)
+        case .sunset: return (0.02, 1.1, 1.35, 0.3)
+        case .forest: return (-0.02, 1.12, 1.1, -0.05)
+        case .rose: return (0.06, 0.95, 1.2, 0.15)
+        }
+    }
+}
+
+enum EffectKind: String, Codable, CaseIterable, Identifiable {
+    case none = "None", blur = "Blur", glow = "Glow", shake = "Shake"
+    case zoomPunch = "Zoom Punch", flash = "Flash", glitch = "Glitch"
+    case oldFilm = "Old Film", lightLeak = "Light Leak", strobe = "Strobe"
+    case mirror = "Mirror", kaleidoscope = "Kaleidoscope", fisheye = "Fisheye"
+    case bulge = "Bulge", twirl = "Twirl", mosaic = "Mosaic"
+    case posterize = "Posterize", invert = "Invert", vignette = "Vignette"
+    case grain = "Grain", letterbox = "Letterbox", chromaKey = "Chroma Key"
+    case rgbSplit = "RGB Split", sharpen = "Sharpen", dreamy = "Dreamy"
+    case retouch = "Retouch", relight = "Relight", personCutout = "Remove BG"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .none: return "minus.circle"
+        case .blur, .dreamy: return "drop.fill"
+        case .glow, .lightLeak: return "sun.max.fill"
+        case .shake: return "iphone.radiowaves.left.and.right"
+        case .zoomPunch: return "plus.magnifyingglass"
+        case .flash, .strobe: return "bolt.fill"
+        case .glitch, .rgbSplit: return "waveform.path"
+        case .oldFilm, .grain: return "film"
+        case .mirror: return "rectangle.split.2x1"
+        case .kaleidoscope: return "sparkles"
+        case .fisheye, .bulge: return "circle.circle"
+        case .twirl: return "tornado"
+        case .mosaic: return "square.grid.3x3.fill"
+        case .posterize: return "paintpalette.fill"
+        case .invert: return "circle.righthalf.filled"
+        case .vignette, .letterbox: return "rectangle.inset.filled"
+        case .chromaKey: return "person.crop.rectangle"
+        case .sharpen: return "triangle.fill"
+        case .retouch: return "face.smiling"
+        case .relight: return "lightbulb.fill"
+        case .personCutout: return "person.crop.rectangle.badge.plus"
+        }
+    }
+}
+
+enum AnimationKind: String, Codable, CaseIterable, Identifiable {
+    case none = "None", fade = "Fade", pop = "Pop", slideUp = "Slide Up"
+    case slideDown = "Slide Down", slideLeft = "Slide Left", slideRight = "Slide Right"
+    case zoom = "Zoom", spin = "Spin", bounce = "Bounce", shake = "Shake"
+    case pulse = "Pulse", typewriter = "Typewriter", rise = "Rise"
+    var id: String { rawValue }
+}
+
+enum SpeedCurve: String, Codable, CaseIterable, Identifiable {
+    case normal = "Normal", montage = "Montage", hero = "Hero"
+    case bullet = "Bullet Time", flashIn = "Flash In", flashOut = "Flash Out"
+    case rampUp = "Ramp Up", rampDown = "Ramp Down", smooth = "Smooth Slow-Mo"
+    var id: String { rawValue }
+    /// Maps output progress 0...1 to source progress 0...1.
+    func map(_ p: Double) -> Double {
+        let x = min(max(p, 0), 1)
+        switch self {
+        case .normal: return x
+        case .montage: return x < 0.5 ? x * 0.6 : 0.3 + (x - 0.5) * 1.4
+        case .hero: return x < 0.35 ? x * 1.6 : (x < 0.65 ? 0.56 + (x - 0.35) * 0.35 : 0.665 + (x - 0.65) * 0.96)
+        case .bullet: return x < 0.4 ? x * 1.5 : (x < 0.6 ? 0.6 + (x - 0.4) * 0.2 : 0.64 + (x - 0.6) * 0.9)
+        case .flashIn: return pow(x, 0.55)
+        case .flashOut: return pow(x, 1.8)
+        case .rampUp: return x * x * (3 - 2 * x) * 0.4 + x * x * 0.6
+        case .rampDown: return 1 - pow(1 - x, 2)
+        case .smooth: return x * x * (3 - 2 * x)
+        }
+    }
+}
+
+struct Adjust: Codable, Equatable {
+    var brightness = 0.0      // -0.5...0.5
+    var contrast = 1.0        // 0.5...1.5
+    var saturation = 1.0      // 0...2
+    var exposure = 0.0        // -2...2
+    var temperature = 0.0     // -1...1
+    var tint = 0.0            // -1...1
+    var hue = 0.0             // degrees
+    var sharpen = 0.0         // 0...1
+    var vignette = 0.0        // 0...1
+    var grain = 0.0           // 0...1
+    var fade = 0.0            // 0...1
+    var highlights = 0.0
+    var shadows = 0.0
+}
+
+struct Keyframe: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var time: Double          // seconds from item start
+    var x = 0.5, y = 0.5      // normalized position
+    var scale = 1.0
+    var rotation = 0.0        // degrees
+    var opacity = 1.0
+}
+
+struct Clip: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var fileName: String
+    var name: String
+    var isImage = false
+    var sourceDuration: Double
+    var trimStart = 0.0
+    var trimEnd: Double? = nil          // source seconds; nil = full
+    var speed = 1.0                     // 0.1...10
+    var speedCurve: SpeedCurve = .normal
+    var reverse = false
+    var freeze = false
+    var volume = 1.0
+    var muted = false
+    var audioFadeIn = 0.0
+    var audioFadeOut = 0.0
+    var filter: FilterKind = .none
+    var filterAmount = 1.0
+    var effect: EffectKind = .none
+    var effectAmount = 0.7
+    var adjust = Adjust()
+    var transition: TransitionKind = .none   // into NEXT clip
+    var transitionDuration = 0.5
+    var animationIn: AnimationKind = .none
+    var animationOut: AnimationKind = .none
+    var animationCombo: AnimationKind = .none
+    var maskShape = "none"              // none|rect|ellipse|split
+    var maskFeather = 0.3
+    var chromaHue = 120.0               // degrees
+    var scale = 1.0
+    var rotation = 0.0
+    var opacity = 1.0
+    var keyframes: [Keyframe] = []
+
+    var sourceSpan: Double {
+        if isImage { return max(0.1, (trimEnd ?? sourceDuration) - trimStart) }
+        return max(0.1, min(sourceDuration, trimEnd ?? sourceDuration) - trimStart)
+    }
+    var duration: Double { freeze ? max(0.5, sourceSpan) : sourceSpan / max(0.1, speed) }
+    /// Source time for output-local time.
+    func sourceTime(atLocal t: Double) -> Double {
+        if freeze { return trimStart }
+        let p = min(max(t / max(duration, 0.001), 0), 1)
+        var mapped = speedCurve.map(p)
+        if reverse { mapped = 1 - mapped }
+        return trimStart + mapped * sourceSpan
+    }
+}
+
+enum OverlayKind: String, Codable { case text, sticker, shape, caption }
+
+struct Overlay: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var kind: OverlayKind = .text
+    var text = "Text"
+    var symbol = "star.fill"            // sticker SF Symbol
+    var start = 0.0
+    var duration = 2.0
+    var x = 0.5, y = 0.5
+    var scale = 1.0
+    var rotation = 0.0
+    var opacity = 1.0
+    var fontSize = 72.0
+    var fontName = "Heavy"              // Heavy|Bold|Rounded|Serif|Mono|Italic
+    var colorHex = "#FFFFFF"
+    var strokeHex = "#000000"
+    var strokeWidth = 4.0
+    var shadow = true
+    var backgroundHex: String? = nil
+    var letterSpacing = 0.0
+    var animationIn: AnimationKind = .none
+    var animationOut: AnimationKind = .none
+    var animationCombo: AnimationKind = .none
+    var keyframes: [Keyframe] = []
+    var end: Double { start + duration }
+}
+
+struct AudioTrack: Codable, Equatable {
+    var fileName: String
+    var name: String
+    var sourceDuration: Double
+    var start = 0.0
+    var trimStart = 0.0
+    var volume = 0.8
+    var fadeIn = 0.0
+    var fadeOut = 0.0
+    var speed = 1.0
+}
+
+struct CapProject: Codable, Equatable {
+    var name = "Untitled Edit"
+    var ratio: CanvasRatio = .portrait
+    var fps = 30
+    var backgroundHex = "#000000"
+    var backgroundBlur = true
+    var clips: [Clip] = []
+    var overlays: [Overlay] = []
+    var music: AudioTrack? = nil
+    var voice: AudioTrack? = nil
+    var beats: [Double] = []
+    var duration: Double { clips.reduce(0) { $0 + $1.duration } }
+    func clipStart(_ index: Int) -> Double {
+        clips.prefix(index).reduce(0) { $0 + $1.duration }
+    }
+    func clipIndex(at t: Double) -> (index: Int, local: Double)? {
+        var acc = 0.0
+        for (i, c) in clips.enumerated() {
+            if t < acc + c.duration { return (i, t - acc) }
+            acc += c.duration
+        }
+        if let last = clips.indices.last { return (last, clips[last].duration) }
+        return nil
+    }
+}
+
+// MARK: - Catalogs (all free)
+
+struct TextStylePreset: Identifiable {
+    var id: String { name }
+    var name: String
+    var fontName: String
+    var colorHex: String
+    var strokeHex: String
+    var strokeWidth: Double
+    var backgroundHex: String?
+    var animationIn: AnimationKind
+    static let all: [TextStylePreset] = [
+        .init(name: "Bold White", fontName: "Heavy", colorHex: "#FFFFFF", strokeHex: "#000000", strokeWidth: 5, backgroundHex: nil, animationIn: .pop),
+        .init(name: "Caption", fontName: "Bold", colorHex: "#FFFFFF", strokeHex: "#000000", strokeWidth: 0, backgroundHex: "#000000", animationIn: .fade),
+        .init(name: "Neon", fontName: "Heavy", colorHex: "#00E5FF", strokeHex: "#0033FF", strokeWidth: 3, backgroundHex: nil, animationIn: .pop),
+        .init(name: "Gold Title", fontName: "Serif", colorHex: "#FFD54F", strokeHex: "#5D4037", strokeWidth: 2, backgroundHex: nil, animationIn: .rise),
+        .init(name: "Red Impact", fontName: "Heavy", colorHex: "#FF1744", strokeHex: "#FFFFFF", strokeWidth: 4, backgroundHex: nil, animationIn: .bounce),
+        .init(name: "Soft Rounded", fontName: "Rounded", colorHex: "#FFFFFF", strokeHex: "#FF80AB", strokeWidth: 3, backgroundHex: nil, animationIn: .fade),
+        .init(name: "Typewriter", fontName: "Mono", colorHex: "#69F0AE", strokeHex: "#000000", strokeWidth: 2, backgroundHex: "#101010", animationIn: .typewriter),
+        .init(name: "Elegant", fontName: "Italic", colorHex: "#F5F5F5", strokeHex: "#000000", strokeWidth: 1, backgroundHex: nil, animationIn: .fade),
+        .init(name: "Outline", fontName: "Heavy", colorHex: "#000000", strokeHex: "#FFFFFF", strokeWidth: 6, backgroundHex: nil, animationIn: .zoom),
+        .init(name: "Highlight", fontName: "Bold", colorHex: "#000000", strokeHex: "#000000", strokeWidth: 0, backgroundHex: "#FFEB3B", animationIn: .slideUp),
+    ]
+}
+
+enum StickerCatalog {
+    static let symbols = [
+        "star.fill", "heart.fill", "bolt.fill", "flame.fill", "crown.fill",
+        "sparkles", "music.note", "play.fill", "camera.fill", "eye.fill",
+        "hand.thumbsup.fill", "face.smiling.fill", "moon.fill", "sun.max.fill",
+        "cloud.fill", "snowflake", "leaf.fill", "pawprint.fill", "gamecontroller.fill",
+        "trophy.fill", "gift.fill", "balloon.fill", "party.popper.fill", "arrow.up.right",
+        "checkmark.circle.fill", "xmark.circle.fill", "exclamationmark.triangle.fill",
+        "questionmark.circle.fill", "circle.fill", "square.fill", "triangle.fill",
+        "diamond.fill", "hexagon.fill", "seal.fill", "shield.fill", "key.fill",
+    ]
+    static let emoji = ["🔥", "💯", "⭐", "❤️", "😂", "😱", "👑", "⚡", "🎬", "🎵",
+                        "✨", "💥", "👀", "🙌", "🥶", "😎", "🤯", "👏", "💀", "🚀"]
+}
+
+func interpolateKeyframes(_ kfs: [Keyframe], at t: Double,
+                          fallback: (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double))
+    -> (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double) {
+    let sorted = kfs.sorted { $0.time < $1.time }
+    guard let first = sorted.first else { return fallback }
+    if t <= first.time { return (first.x, first.y, first.scale, first.rotation, first.opacity) }
+    if let last = sorted.last, t >= last.time {
+        return (last.x, last.y, last.scale, last.rotation, last.opacity)
+    }
+    for i in 0..<(sorted.count - 1) {
+        let a = sorted[i], b = sorted[i + 1]
+        if t >= a.time && t <= b.time {
+            let p = (t - a.time) / max(0.0001, b.time - a.time)
+            let e = p * p * (3 - 2 * p)
+            return (a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e,
+                    a.scale + (b.scale - a.scale) * e,
+                    a.rotation + (b.rotation - a.rotation) * e,
+                    a.opacity + (b.opacity - a.opacity) * e)
+        }
+    }
+    return fallback
+}
+
+/// Animation transform for in/out/combo at local time.
+func animationTransform(kind: AnimationKind, progress p: Double, isOut: Bool, time: Double)
+    -> (dx: Double, dy: Double, scale: Double, rotation: Double, opacity: Double) {
+    // p: 0...1 through the animation window. Combo uses time directly.
+    let q = isOut ? 1 - p : p
+    let e = 1 - pow(1 - q, 3)
+    switch kind {
+    case .none: return (0, 0, 1, 0, 1)
+    case .fade: return (0, 0, 1, 0, e)
+    case .pop: return (0, 0, 0.5 + 0.5 * e + sin(q * .pi) * 0.15, 0, e)
+    case .slideUp: return (0, (1 - e) * 0.25, 1, 0, e)
+    case .slideDown: return (0, -(1 - e) * 0.25, 1, 0, e)
+    case .slideLeft: return ((1 - e) * 0.3, 0, 1, 0, e)
+    case .slideRight: return (-(1 - e) * 0.3, 0, 1, 0, e)
+    case .zoom: return (0, 0, 0.3 + 0.7 * e, 0, e)
+    case .spin: return (0, 0, 1, (1 - e) * 180, e)
+    case .bounce: return (0, -abs(sin(q * .pi * 2)) * (1 - q) * 0.12, 1, 0, e)
+    case .shake: return (sin(time * 40) * 0.01, cos(time * 34) * 0.008, 1, sin(time * 30) * 2, 1)
+    case .pulse: return (0, 0, 1 + sin(time * 6) * 0.06, 0, 1)
+    case .typewriter, .rise: return (0, (1 - e) * 0.05, 1, 0, e)
+    }
+}
