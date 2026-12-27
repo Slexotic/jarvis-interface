@@ -49,6 +49,7 @@ struct MovieFile: Transferable {
 struct EditorView: View {
     @EnvironmentObject var store: CapStore
     var onClose: () -> Void
+    var initialTool: CapTool? = nil
     @StateObject private var exporter = CapExporter()
     @State private var activeTool: CapTool? = nil
     @State private var showExport = false
@@ -84,7 +85,10 @@ struct EditorView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onAppear { renderPreview() }
+        .onAppear {
+            renderPreview()
+            if let initialTool { activeTool = initialTool }
+        }
         .onChange(of: store.project) { _ in renderPreview() }
         .onChange(of: store.playhead) { _ in if !isPlaying { renderPreview() } }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,

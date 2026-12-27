@@ -548,7 +548,7 @@ struct TextSheet: View {
             ChipGrid(items: TextStylePreset.all, title: { $0.name },
                      icon: { _ in "textformat" },
                      selected: { _ in false }) { style in
-                store.addText(style: style)
+                store.applyTextStyle(style)
             }
             if let overlay = store.selectedOverlay,
                overlay.kind == .text || overlay.kind == .caption {
@@ -561,15 +561,20 @@ struct TextSheet: View {
             CapSlider(title: "Rate", value: $ttsRate, range: 0.3...0.7)
             CapSlider(title: "Pitch", value: $ttsPitch, range: 0.5...1.8)
             Button {
-                let text = ttsText.isEmpty ? (store.selectedOverlay?.text ?? "") : ttsText
+                let raw = ttsText.isEmpty ? (store.selectedOverlay?.text ?? "") : ttsText
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { store.status = "Type text first"; return }
+                let startAt = store.playhead
+                let generation = store.generationToken
                 Task {
                     if let name = await TTSEngine.render(text: text, rate: Float(ttsRate),
                                                          pitch: Float(ttsPitch),
                                                          in: store.mediaDir) {
-                        await store.setMusic(fileName: name, name: "TTS voice", voice: true)
-                        store.project.voice?.start = store.playhead
-                        store.save()
+                        guard generation == store.generationToken else {
+                            store.status = "Voice cancelled — project changed"; return
+                        }
+                        await store.setMusic(fileName: name, name: "TTS voice",
+                                             voice: true, start: startAt)
                     } else {
                         store.status = "Text to speech failed"
                     }
@@ -619,6 +624,25 @@ struct TextSheet: View {
                 get: { overlay.letterSpacing },
                 set: { v in store.updateOverlay { $0.letterSpacing = v } }),
                 range: 0...30, format: "%.0f")
+            CapSlider(title: "Opacity", value: Binding(
+                get: { overlay.opacity },
+                set: { v in store.updateOverlay { $0.opacity = v } }),
+                range: 0...1)
+            HStack(spacing: 8) {
+                Text("Background").font(.subheadline)
+                Button("None") {
+                    store.updateOverlayDiscrete { $0.backgroundHex = nil }
+                }
+                .font(.caption.bold()).padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(overlay.backgroundHex == nil
+                            ? CapTheme.accent : CapTheme.panelLight)
+                .foregroundColor(overlay.backgroundHex == nil ? .black : .white)
+                .clipShape(Capsule())
+            }
+            colorRow(title: "BG", current: overlay.backgroundHex ?? "") { hex in
+                store.updateOverlayDiscrete { $0.backgroundHex = hex }
+            }
             positionSliders(overlay)
             Button(role: .destructive) { store.deleteSelected() } label: {
                 Label("Delete text", systemImage: "trash")
@@ -674,37 +698,48 @@ enum TTSEngine {
     static func render(text: String, rate: Float, pitch: Float, in dir: URL) async -> String? {
         let name = "tts-\(UUID().uuidString).wav"
         let url = dir.appendingPathComponent(name)
-        let synthesizer = AVSpeechSynthesizer()
         let utterance = AVSpeechUtterance(string: text)
         utterance.rate = rate
         utterance.pitchMultiplier = pitch
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-        return await withCheckedContinuation { continuation in
+        // Box retains the synthesizer for the whole render; a bare
+        // local could be released mid-render, truncating the file.
+        final class Box {
+            let synth = AVSpeechSynthesizer()
             var file: AVAudioFile? = nil
+            var failed = false
             var finished = false
-            synthesizer.write(utterance) { buffer in
+        }
+        let box = Box()
+        return await withCheckedContinuation { continuation in
+            func finish(_ value: String?) {
+                guard !box.finished else { return }
+                box.finished = true
+                if value == nil { try? FileManager.default.removeItem(at: url) }
+                continuation.resume(returning: value)
+            }
+            box.synth.write(utterance) { buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer else { return }
                 if pcm.frameLength == 0 {
-                    if !finished { finished = true; continuation.resume(returning: name) }
+                    // Terminator: success only if real audio was written.
+                    let ok = !box.failed && (box.file?.length ?? 0) > 0
+                    box.file = nil
+                    finish(ok ? name : nil)
                     return
                 }
-                if file == nil {
-                    file = try? AVAudioFile(forWriting: url,
-                                            settings: pcm.format.settings)
+                if box.file == nil {
+                    do {
+                        box.file = try AVAudioFile(forWriting: url,
+                                                   settings: pcm.format.settings)
+                    } catch { box.failed = true }
                 }
-                try? file?.write(from: pcm)
+                do { try box.file?.write(from: pcm) } catch { box.failed = true }
             }
-            // Safety timeout.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-                if !finished {
-                    finished = true
-                    continuation.resume(returning: FileManager.default.fileExists(atPath: url.path) ? name : nil)
-                }
-            }
+            // Timeout is a failure, not a silently truncated voiceover.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { finish(nil) }
         }
     }
 }
-
 // MARK: Overlay
 struct OverlaySheet: View {
     @EnvironmentObject var store: CapStore
@@ -1017,8 +1052,9 @@ struct CaptionsSheet: View {
             TextField("Caption text", text: $manualText)
                 .textFieldStyle(.roundedBorder)
             Button("Add caption at playhead") {
-                guard !manualText.isEmpty else { return }
-                var o = Overlay(kind: .caption, text: manualText, y: 0.82)
+                let text = manualText.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { return }
+                var o = Overlay(kind: .caption, text: text, y: 0.82)
                 o.fontName = "Bold"; o.fontSize = 52
                 o.backgroundHex = "#000000"; o.strokeWidth = 0
                 store.addOverlay(o)
@@ -1036,20 +1072,43 @@ struct CaptionsSheet: View {
                 store.save(); store.status = "Captions restyled"
             }
             .buttonStyle(.bordered).tint(CapTheme.accent)
+            Button("Delete all captions", role: .destructive) {
+                store.deleteAllCaptions()
+            }
+            .buttonStyle(.bordered).tint(.red)
         }
     }
     private func autoCaptions() async {
-        let source: (file: String, offset: Double)?
+        // Source carries its full timeline mapping (trim/speed/position),
+        // not just an offset: recognition timestamps are source seconds.
+        struct Source {
+            let file: String; let label: String
+            let trimStart: Double; let speed: Double; let timelineStart: Double
+            func map(_ t: Double) -> Double {
+                captionTimelineTime(source: t, trimStart: trimStart,
+                                    speed: speed, timelineStart: timelineStart)
+            }
+        }
+        let source: Source?
         if let voice = store.project.voice {
-            source = (voice.fileName, voice.start)
+            source = Source(file: voice.fileName, label: "voiceover",
+                            trimStart: voice.trimStart, speed: voice.speed,
+                            timelineStart: voice.start)
         } else if let music = store.project.music {
-            source = (music.fileName, music.start)
-        } else if let clip = store.project.clips.first(where: { !$0.isImage }) {
-            source = (clip.fileName, 0)
+            source = Source(file: music.fileName, label: "music",
+                            trimStart: music.trimStart, speed: music.speed,
+                            timelineStart: music.start)
+        } else if let idx = store.project.clips.firstIndex(
+            where: { !$0.isImage && !$0.reverse && !$0.freeze }) {
+            let clip = store.project.clips[idx]
+            source = Source(file: clip.fileName, label: "clip audio",
+                            trimStart: clip.trimStart, speed: clip.speed,
+                            timelineStart: store.project.clipStart(idx))
         } else { source = nil }
         guard let source else {
             store.status = "Add voice, music or a clip first"; return
         }
+        let generation = store.generationToken
         let authorized = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status == .authorized)
@@ -1062,49 +1121,73 @@ struct CaptionsSheet: View {
               recognizer.isAvailable else {
             store.status = "Speech recognizer unavailable"; return
         }
+        store.status = "Listening to \(source.label)…"
         let request = SFSpeechURLRecognitionRequest(url: store.mediaURL(source.file))
         request.shouldReportPartialResults = false
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
-        let lines: [(start: Double, end: Double, text: String)] =
-            await withCheckedContinuation { continuation in
-                var done = false
-                let task = recognizer.recognitionTask(with: request) { result, error in
-                    guard !done else { return }
-                    if let result, result.isFinal {
-                        done = true
-                        // Group words into ~4-word caption lines.
-                        let segments = result.bestTranscription.segments
-                        var grouped: [(Double, Double, String)] = []
-                        var bucket: [SFTranscriptionSegment] = []
-                        func flush() {
-                            guard let first = bucket.first, let last = bucket.last else { return }
-                            grouped.append((first.timestamp + source.offset,
-                                            last.timestamp + last.duration + source.offset,
-                                            bucket.map(\.substring).joined(separator: " ")))
-                            bucket = []
-                        }
-                        for segment in segments {
-                            bucket.append(segment)
-                            if bucket.count >= 4 { flush() }
-                        }
-                        flush()
-                        continuation.resume(returning: grouped)
-                    } else if error != nil {
-                        done = true
-                        continuation.resume(returning: [])
+        enum Outcome {
+            case lines([(start: Double, end: Double, text: String)])
+            case failed(String)
+        }
+        let outcome: Outcome = await withCheckedContinuation { continuation in
+            var done = false
+            func finish(_ value: Outcome) {
+                guard !done else { return }
+                done = true; continuation.resume(returning: value)
+            }
+            let task = recognizer.recognitionTask(with: request) { result, error in
+                if let result, result.isFinal {
+                    // Group ~4 words, but break on pauses, long lines
+                    // and sentence ends so captions don't hang in silence.
+                    let segments = result.bestTranscription.segments
+                    var grouped: [(Double, Double, String)] = []
+                    var bucket: [SFTranscriptionSegment] = []
+                    func flush() {
+                        guard let first = bucket.first, let last = bucket.last
+                        else { return }
+                        grouped.append((source.map(first.timestamp),
+                                        source.map(last.timestamp + last.duration),
+                                        bucket.map(\.substring)
+                                            .joined(separator: " ")))
+                        bucket = []
                     }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-                    if !done {
-                        done = true
-                        task.cancel()
-                        continuation.resume(returning: [])
+                    for segment in segments {
+                        if let last = bucket.last {
+                            let gap = segment.timestamp
+                                - (last.timestamp + last.duration)
+                            let span = segment.timestamp + segment.duration
+                                - (bucket.first?.timestamp ?? segment.timestamp)
+                            if gap > 0.6 || span > 2.5 { flush() }
+                        }
+                        bucket.append(segment)
+                        let word = segment.substring
+                        if bucket.count >= 4 || word.hasSuffix(".")
+                            || word.hasSuffix("!") || word.hasSuffix("?") {
+                            flush()
+                        }
                     }
+                    flush()
+                    finish(.lines(grouped))
+                } else if let error {
+                    finish(.failed(error.localizedDescription))
                 }
             }
-        store.addCaptions(lines)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 120) {
+                if !done {
+                    task.cancel()
+                    finish(.failed("timed out — try a shorter source"))
+                }
+            }
+        }
+        guard generation == store.generationToken else {
+            store.status = "Captions cancelled — project changed"; return
+        }
+        switch outcome {
+        case .lines(let lines): store.addCaptions(lines)
+        case .failed(let why): store.status = "Auto captions failed: \(why)"
+        }
     }
 }
 
@@ -1312,24 +1395,49 @@ struct AISheet: View {
             .appendingPathComponent("script-bg-\(UUID().uuidString).png")
         try? data.write(to: tmp)
         guard let stored = try? store.copyIntoMedia(tmp) else { return }
+        let generation = store.generationToken
+        // Scene length follows line length (~2.4 words/sec at TTS rate
+        // 0.5) instead of a fixed 3s that desynced voice and captions.
+        let sceneDurations = lines.map { line in
+            min(12, max(1.5, Double(line.split(separator: " ").count) / 2.4))
+        }
+        let total = sceneDurations.reduce(0, +)
         Task {
-            await store.addClip(fileName: stored, name: "Script background", isImage: true)
-            store.updateClip { $0.trimEnd = Double(lines.count) * 3 }
-            var t = store.project.duration - Double(lines.count) * 3
-            for line in lines {
-                var o = Overlay(kind: .caption, text: line, start: t, duration: 3, y: 0.5)
+            let added = await store.addClip(fileName: stored,
+                                            name: "Script background",
+                                            isImage: true)
+            guard added, generation == store.generationToken else {
+                store.status = "Script cancelled — project changed"; return
+            }
+            // addClip selected the new background clip; size it to the
+            // script and remember where its scenes start.
+            let sceneStart = store.project.clips.isEmpty ? 0
+                : store.project.clipStart(store.project.clips.count - 1)
+            store.updateClip { $0.trimEnd = total }
+            var t = sceneStart
+            for (line, dur) in zip(lines, sceneDurations) {
+                var o = Overlay(kind: .caption, text: line, start: t,
+                                duration: dur, y: 0.5)
                 o.fontName = "Heavy"; o.fontSize = 84
                 o.animationIn = .pop
                 store.project.overlays.append(o)
-                t += 3
+                t += dur
             }
             store.save()
             let joined = lines.joined(separator: ". ")
             if let name = await TTSEngine.render(text: joined, rate: 0.5,
                                                  pitch: 1, in: store.mediaDir) {
-                await store.setMusic(fileName: name, name: "Script voice", voice: true)
+                guard generation == store.generationToken else {
+                    store.status = "Script voice cancelled — project changed"
+                    return
+                }
+                // Voice starts with the scenes, not at 0 over old clips.
+                await store.setMusic(fileName: name, name: "Script voice",
+                                     voice: true, start: sceneStart)
+                store.status = "Script video built"
+            } else {
+                store.status = "Script scenes built — voice failed"
             }
-            store.status = "Script video built"
         }
     }
 }
@@ -1379,6 +1487,13 @@ struct ProjectSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
+            if let pending = store.project.pendingTemplate {
+                Button("Apply saved template: \(pending)") {
+                    applyTemplate(pending)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(CapTheme.accent).foregroundColor(.black)
+            }
             Text("Templates").font(.headline)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
                 ForEach(["Beat Cut", "Glow Edit", "Caption Style",
@@ -1402,6 +1517,20 @@ struct ProjectSheet: View {
         }
     }
     private func applyTemplate(_ name: String) {
+        let clipCount = store.project.clips.count
+        let captionCount = store.project.overlays
+            .filter { $0.kind == .caption }.count
+        if name == "Caption Style", captionCount == 0 {
+            store.status = "Caption Style: add captions first"; return
+        }
+        if name != "Caption Style", clipCount == 0 {
+            // Remember it; home/editor applies it once clips arrive is
+            // manual — say so instead of claiming success.
+            store.project.pendingTemplate = name
+            store.save()
+            store.status = "\(name) saved — add clips, then apply it here"
+            return
+        }
         store.pushUndo()
         switch name {
         case "Beat Cut":
@@ -1409,7 +1538,6 @@ struct ProjectSheet: View {
                 store.project.clips[i].transition = .zoomIn
                 store.project.clips[i].effect = .zoomPunch
             }
-            store.autoBeats()
         case "Glow Edit":
             for i in store.project.clips.indices {
                 store.project.clips[i].filter = .vivid
@@ -1436,7 +1564,19 @@ struct ProjectSheet: View {
                 store.project.clips[i].transition = .fade
             }
         }
+        if store.project.pendingTemplate == name {
+            store.project.pendingTemplate = nil
+        }
         store.save()
-        store.status = "Template applied: \(name)"
+        if name == "Beat Cut" {
+            if store.project.music == nil {
+                store.status = "Beat Cut applied — add music for beat sync"
+            } else {
+                store.autoBeats()
+                store.status = "Beat Cut applied — detecting beats…"
+            }
+        } else {
+            store.status = "Template applied: \(name)"
+        }
     }
 }

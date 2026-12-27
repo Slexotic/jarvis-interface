@@ -283,6 +283,7 @@ struct CapProject: Codable, Equatable {
     var music: AudioTrack? = nil
     var voice: AudioTrack? = nil
     var beats: [Double] = []
+    var pendingTemplate: String? = nil  // home template awaiting clips
     func overlap(after index: Int) -> Double {
         guard clips.indices.contains(index), index + 1 < clips.count,
               clips[index].transition != .none else { return 0 }
@@ -550,6 +551,7 @@ extension CapProject {
         music = c.optionalValue("music")
         voice = c.optionalValue("voice")
         beats = c.value("beats", beats)
+        pendingTemplate = c.optionalValue("pendingTemplate")
     }
     var hasContent: Bool {
         !clips.isEmpty || !overlayClips.isEmpty || !overlays.isEmpty
@@ -580,4 +582,13 @@ extension CapProject {
         }
         beats = beats.filter { $0 >= 0 }.sorted()
     }
+}
+
+/// Map a speech-recognition timestamp in source-file seconds onto the
+/// project timeline: timelineStart + (source - trimStart) / speed.
+/// (Auto-captions previously used only the track start, so trimmed,
+/// sped-up or non-first sources captioned at the wrong times.)
+func captionTimelineTime(source: Double, trimStart: Double,
+                         speed: Double, timelineStart: Double) -> Double {
+    timelineStart + (source - trimStart) / max(0.1, speed)
 }

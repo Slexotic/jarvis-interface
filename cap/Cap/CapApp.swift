@@ -27,11 +27,13 @@ struct RootView: View {
     @EnvironmentObject var store: CapStore
     @State private var inEditor = false
     @State private var tab = 0
+    @State private var initialTool: CapTool? = nil
 
     var body: some View {
         Group {
             if inEditor {
-                EditorView(onClose: { inEditor = false })
+                EditorView(onClose: { inEditor = false; initialTool = nil },
+                           initialTool: initialTool)
             } else {
                 home
             }
@@ -54,6 +56,11 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
+            }
+            if !store.status.isEmpty {
+                Text(store.status).font(.caption)
+                    .foregroundColor(CapTheme.accent)
+                    .padding(.vertical, 6)
             }
             bottomNav
         }
@@ -109,14 +116,15 @@ struct RootView: View {
 
     private var quickActions: some View {
         HStack(spacing: 10) {
-            quickAction("photo.on.rectangle", "Photo editor")
-            quickAction("wand.and.stars", "Auto captions")
-            quickAction("textformat", "Text templates")
-            quickAction("music.note", "Sounds")
+            quickAction("photo.on.rectangle", "Photo editor", tool: .overlay)
+            quickAction("wand.and.stars", "Auto captions", tool: .captions)
+            quickAction("textformat", "Text templates", tool: .text)
+            quickAction("music.note", "Sounds", tool: .audio)
         }
     }
-    private func quickAction(_ icon: String, _ title: String) -> some View {
-        Button { inEditor = true } label: {
+    private func quickAction(_ icon: String, _ title: String,
+                             tool: CapTool) -> some View {
+        Button { initialTool = tool; inEditor = true } label: {
             VStack(spacing: 8) {
                 Image(systemName: icon).font(.system(size: 22))
                     .foregroundColor(CapTheme.accent)
@@ -157,9 +165,10 @@ struct RootView: View {
         Button {
             store.newProject()
             store.project.name = title
+            store.project.pendingTemplate = title
             if title == "Cinematic" { store.project.ratio = .landscape }
             store.save()
-            store.status = "Template \(title): add clips, then Project → Templates to apply"
+            store.status = "Template \(title) saved — add clips, then Project → Templates"
             inEditor = true
         } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -284,6 +293,15 @@ struct RootView: View {
             tab = index
             if index == 2 { store.newProject(); inEditor = true }
             if index == 0, store.project.hasContent { inEditor = true }
+            if index == 1 {
+                if store.project.hasContent {
+                    initialTool = .project; inEditor = true
+                } else {
+                    store.status = "Pick a template above to start"
+                }
+            }
+            if index == 3 { store.status = "Inbox is empty — Cap is fully local" }
+            if index == 4 { store.status = "Everything in Cap is free, no account" }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)

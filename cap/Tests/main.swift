@@ -54,5 +54,18 @@ badClip.speed = 500; badClip.trimStart = -2
 hostile.clips = [badClip]; hostile.sanitize()
 check("sanitize", hostile.fps == 120 && hostile.clips[0].speed == 10
       && hostile.clips[0].trimStart == 0 && hostile.clips[0].sourceDuration == 3)
+// Caption source->timeline mapping (trim/speed/position).
+check("caption map plain", abs(captionTimelineTime(
+    source: 5, trimStart: 0, speed: 1, timelineStart: 0) - 5) < 0.001)
+check("caption map trimmed+sped+offset", abs(captionTimelineTime(
+    source: 7, trimStart: 2, speed: 2, timelineStart: 3) - 5.5) < 0.001)
+check("caption map before trim is early", captionTimelineTime(
+    source: 1, trimStart: 2, speed: 1, timelineStart: 3) < 3)
+var templated = CapProject(); templated.pendingTemplate = "Glow Edit"
+let templatedBack = (try? JSONEncoder().encode(templated)).flatMap {
+    try? JSONDecoder().decode(CapProject.self, from: $0)
+}
+check("pending template roundtrip",
+      templatedBack?.pendingTemplate == "Glow Edit")
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

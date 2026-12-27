@@ -527,14 +527,15 @@ final class CapRenderer {
         guard local >= 0, local < o.duration else { return nil }
         var text = o.text
         if o.animationIn == .typewriter {
-            let chars = max(1, Int(Double(text.count) * min(1, local / 0.8)))
+            let span = min(0.8, max(0.1, o.duration * 0.8))
+            let chars = max(1, Int(Double(text.count) * min(1, local / span)))
             text = String(text.prefix(chars))
         }
         let kf = interpolateKeyframes(o.keyframes, at: local,
             fallback: (o.x, o.y, o.scale, o.rotation, o.opacity))
         var dx = 0.0, dy = 0.0, scaleFactor = kf.scale
         var rotation = kf.rotation, opacity = kf.opacity
-        let window = 0.45
+        let window = min(0.45, max(0.05, o.duration / 3))
         if o.animationIn != .none, local < window {
             let tr = animationTransform(kind: o.animationIn, progress: local / window,
                                         isOut: false, time: local)
@@ -597,47 +598,76 @@ final class CapRenderer {
                     path.close(); path.fill()
                 case "line":
                     cg.setStrokeColor(Self.color(o.colorHex).cgColor)
-                    cg.setLineWidth(10)
+                    cg.setLineWidth(10 * unit)
                     cg.move(to: CGPoint(x: -side / 2, y: 0))
                     cg.addLine(to: CGPoint(x: side / 2, y: 0))
                     cg.strokePath()
                 default:
-                    UIBezierPath(roundedRect: rect, cornerRadius: 24).fill()
+                    UIBezierPath(roundedRect: rect, cornerRadius: 24 * unit).fill()
                 }
             case .text, .caption:
-                let font = Self.font(name: o.fontName, size: CGFloat(o.fontSize) * unit)
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.alignment = .center
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: Self.color(o.colorHex),
-                    .paragraphStyle: paragraph,
-                    .kern: o.letterSpacing,
-                ]
-                if o.strokeWidth > 0 {
-                    attrs[.strokeColor] = Self.color(o.strokeHex)
-                    attrs[.strokeWidth] = -o.strokeWidth * Double(unit) * 100 / max(1, o.fontSize)
+                // No floating caption pill for empty/whitespace text.
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let paragraph = NSMutableParagraphStyle()
+                    paragraph.alignment = .center
+                    paragraph.lineBreakMode = .byCharWrapping
+                    // Kern disconnects Arabic/Indic joining scripts.
+                    let joining = text.unicodeScalars.contains {
+                        (0x0600...0x06FF).contains($0.value)
+                            || (0x0900...0x097F).contains($0.value)
+                    }
+                    func attrs(fontSize: CGFloat) -> [NSAttributedString.Key: Any] {
+                        var a: [NSAttributedString.Key: Any] = [
+                            .font: Self.font(name: o.fontName, size: fontSize),
+                            .foregroundColor: Self.color(o.colorHex),
+                            .paragraphStyle: paragraph,
+                            .kern: joining ? 0 : o.letterSpacing * Double(unit),
+                        ]
+                        if o.strokeWidth > 0 {
+                            a[.strokeColor] = Self.color(o.strokeHex)
+                            // Stroke width is % of font size, which already
+                            // scales with unit — don't multiply by unit again.
+                            a[.strokeWidth] = -o.strokeWidth * 100
+                                / max(1, o.fontSize)
+                        }
+                        if o.shadow {
+                            let shadow = NSShadow()
+                            shadow.shadowColor = UIColor.black
+                                .withAlphaComponent(0.55)
+                            shadow.shadowOffset = CGSize(width: 0,
+                                                         height: 4 * unit)
+                            shadow.shadowBlurRadius = 8 * unit
+                            a[.shadow] = shadow
+                        }
+                        return a
+                    }
+                    // Shrink to fit instead of clipping long text.
+                    let maxWidth = size.width * 0.92
+                    let maxHeight = size.height * 0.92
+                    var fontSize = CGFloat(o.fontSize) * unit
+                    var bounds = CGRect.zero
+                    for _ in 0..<8 {
+                        bounds = (text as NSString).boundingRect(
+                            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading],
+                            attributes: attrs(fontSize: fontSize), context: nil)
+                        if bounds.height <= maxHeight || fontSize <= 10 { break }
+                        fontSize *= max(0.5, maxHeight / bounds.height)
+                    }
+                    let drawRect = CGRect(x: -bounds.width / 2,
+                                          y: -bounds.height / 2,
+                                          width: bounds.width,
+                                          height: bounds.height)
+                    if let bg = o.backgroundHex {
+                        Self.color(bg).withAlphaComponent(0.75).setFill()
+                        UIBezierPath(
+                            roundedRect: drawRect.insetBy(dx: -18 * unit,
+                                                          dy: -10 * unit),
+                            cornerRadius: 16 * unit).fill()
+                    }
+                    (text as NSString).draw(in: drawRect,
+                                            withAttributes: attrs(fontSize: fontSize))
                 }
-                if o.shadow {
-                    let shadow = NSShadow()
-                    shadow.shadowColor = UIColor.black.withAlphaComponent(0.55)
-                    shadow.shadowOffset = CGSize(width: 0, height: 4)
-                    shadow.shadowBlurRadius = 8
-                    attrs[.shadow] = shadow
-                }
-                let maxWidth = size.width * 0.92
-                let bounds = (text as NSString).boundingRect(
-                    with: CGSize(width: maxWidth, height: size.height),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: attrs, context: nil)
-                let drawRect = CGRect(x: -bounds.width / 2, y: -bounds.height / 2,
-                                      width: bounds.width, height: bounds.height)
-                if let bg = o.backgroundHex {
-                    Self.color(bg).withAlphaComponent(0.75).setFill()
-                    UIBezierPath(roundedRect: drawRect.insetBy(dx: -18, dy: -10),
-                                 cornerRadius: 16).fill()
-                }
-                (text as NSString).draw(in: drawRect, withAttributes: attrs)
             }
         }
         guard let cg = ui.cgImage else { return nil }

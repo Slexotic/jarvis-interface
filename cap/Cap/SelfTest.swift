@@ -69,6 +69,8 @@ enum SelfTest {
               legacyProject?.clips.first?.transition == .none
               && legacyProject?.fps == 30)
 
+        check("caption timeline map", abs(captionTimelineTime(
+            source: 7, trimStart: 2, speed: 2, timelineStart: 3) - 5.5) < 0.001)
         lines.append(failures == 0 ? "ALL SELFTESTS PASSED"
                      : "\(failures) SELFTEST(S) FAILED")
         let url = docs.appendingPathComponent("selftest.log")

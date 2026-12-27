@@ -18,6 +18,9 @@ final class CapStore: ObservableObject {
     @Published var status = ""
     @Published var savedProjects: [SavedProjectInfo] = []
     private var projectGeneration = 0
+    /// Token async sheet work captures so it can bail if the project
+    /// changed while it was rendering/recognizing.
+    var generationToken: Int { projectGeneration }
     private var lastSavedData: Data? = nil
     private var saveFailed = false
 
@@ -236,7 +239,19 @@ final class CapStore: ObservableObject {
     func updateOverlay(_ change: (inout Overlay) -> Void) {
         guard let id = selectedOverlayID,
               let i = project.overlays.firstIndex(where: { $0.id == id }) else { return }
-        change(&project.overlays[i]); save()
+        change(&project.overlays[i])
+        // Keep the overlay inside the project: Start/Duration sliders
+        // are independent and could schedule text past the end.
+        project.overlays[i].start = max(0, project.overlays[i].start)
+        project.overlays[i].duration = max(0.1, project.overlays[i].duration)
+        if project.duration > 0 {
+            project.overlays[i].start = min(project.overlays[i].start,
+                                            max(0, project.duration - 0.1))
+            project.overlays[i].duration = min(
+                project.overlays[i].duration,
+                max(0.1, project.duration - project.overlays[i].start))
+        }
+        save()
     }
     func updateOverlayDiscrete(_ change: (inout Overlay) -> Void) { pushUndo(); updateOverlay(change) }
 
@@ -250,7 +265,8 @@ final class CapStore: ObservableObject {
         try FileManager.default.copyItem(at: url, to: dest)
         return name
     }
-    func addClip(fileName: String, name: String, isImage: Bool) async {
+    @discardableResult
+    func addClip(fileName: String, name: String, isImage: Bool) async -> Bool {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0
         if !isImage {
@@ -260,7 +276,7 @@ final class CapStore: ObservableObject {
             }
         }
         guard generation == projectGeneration else {
-            status = "Import cancelled — project changed"; return
+            status = "Import cancelled — project changed"; return false
         }
         pushUndo()
         var clip = Clip(fileName: fileName, name: name, isImage: isImage, sourceDuration: dur)
@@ -268,19 +284,24 @@ final class CapStore: ObservableObject {
         project.clips.append(clip)
         selectedClipID = clip.id; selectedOverlayID = nil
         save(); status = "Added \(name)"
+        return true
     }
-    func setMusic(fileName: String, name: String, voice: Bool = false) async {
+    @discardableResult
+    func setMusic(fileName: String, name: String, voice: Bool = false,
+                  start: Double? = nil) async -> Bool {
         let generation = projectGeneration
         let asset = AVURLAsset(url: mediaURL(fileName))
         var dur = 0.0
         if let d = try? await asset.load(.duration), d.seconds.isFinite { dur = d.seconds }
         guard generation == projectGeneration else {
-            status = "Import cancelled — project changed"; return
+            status = "Import cancelled — project changed"; return false
         }
         pushUndo()
-        let track = AudioTrack(fileName: fileName, name: name, sourceDuration: dur)
+        var track = AudioTrack(fileName: fileName, name: name, sourceDuration: dur)
+        if let start { track.start = max(0, start) }
         if voice { project.voice = track } else { project.music = track }
         save(); status = voice ? "Voiceover added" : "Music added: \(name)"
+        return true
     }
 
     // MARK: Clip ops
@@ -426,17 +447,60 @@ final class CapStore: ObservableObject {
     }
     func addCaptions(_ lines: [(start: Double, end: Double, text: String)]) {
         guard !lines.isEmpty else { status = "No speech found"; return }
+        // Clamp to the project, cap each line at the next line's start
+        // (min-duration used to stack two captions), drop out-of-range.
+        let sorted = lines.sorted { $0.start < $1.start }
+        var kept: [(start: Double, end: Double, text: String)] = []
+        for (i, line) in sorted.enumerated() {
+            let start = max(0, line.start)
+            var end = max(line.end, start + 0.4)
+            if i + 1 < sorted.count { end = min(end, sorted[i + 1].start) }
+            if project.duration > 0 { end = min(end, project.duration) }
+            guard start < end,
+                  project.duration <= 0 || start < project.duration,
+                  !line.text.trimmingCharacters(in: .whitespaces).isEmpty
+            else { continue }
+            kept.append((start, end, line.text))
+        }
+        guard !kept.isEmpty else {
+            status = "Speech was outside the project range"; return
+        }
         pushUndo()
-        for line in lines {
+        // Replace previous captions instead of stacking a second set.
+        project.overlays.removeAll { $0.kind == .caption }
+        for line in kept {
             var o = Overlay(kind: .caption, text: line.text,
-                            start: line.start, duration: max(0.4, line.end - line.start), y: 0.82)
+                            start: line.start,
+                            duration: max(0.1, line.end - line.start), y: 0.82)
             o.fontName = "Bold"; o.fontSize = 52
             o.backgroundHex = "#000000"; o.strokeWidth = 0
             project.overlays.append(o)
         }
-        save(); status = "\(lines.count) captions added"
+        save(); status = "\(kept.count) captions added"
     }
-
+    func deleteAllCaptions() {
+        guard project.overlays.contains(where: { $0.kind == .caption }) else {
+            status = "No captions to delete"; return
+        }
+        pushUndo()
+        project.overlays.removeAll { $0.kind == .caption }
+        save(); status = "Captions deleted"
+    }
+    /// Style chip: restyle the selected text/caption if there is one,
+    /// otherwise add new text in that style.
+    func applyTextStyle(_ style: TextStylePreset) {
+        if let o = selectedOverlay, o.kind == .text || o.kind == .caption {
+            updateOverlayDiscrete {
+                $0.fontName = style.fontName; $0.colorHex = style.colorHex
+                $0.strokeHex = style.strokeHex; $0.strokeWidth = style.strokeWidth
+                $0.backgroundHex = style.backgroundHex
+                $0.animationIn = style.animationIn
+            }
+            status = "Style applied: \(style.name)"
+        } else {
+            addText(style: style)
+        }
+    }
     // MARK: Keyframes
     func addKeyframe() {
         pushUndo()
