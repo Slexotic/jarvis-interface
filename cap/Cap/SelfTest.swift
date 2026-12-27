@@ -301,6 +301,65 @@ enum SelfTest {
             check("shadows negative crushes r=\(shadowPx?.r ?? -1) plain=\(plainGray?.r ?? -1)",
                   shadowPx != nil && plainGray != nil
                   && shadowPx!.r < plainGray!.r - 0.03)
+            // Transition into a SHORT next clip: no transition
+            // before the overlap, blended inside it, pure next
+            // clip after the cut (renderer previously used a
+            // longer window than the timeline overlap).
+            var transProject = CapProject()
+            transProject.backgroundBlur = false
+            var firstClip = Clip(fileName: "selftest-red.png",
+                                 name: "first", isImage: true,
+                                 sourceDuration: 4)
+            firstClip.transition = .fade
+            firstClip.transitionDuration = 2
+            var secondClip = Clip(fileName: "selftest-green.png",
+                                  name: "second", isImage: true,
+                                  sourceDuration: 4)
+            secondClip.trimEnd = 0.4
+            transProject.clips = [firstClip, secondClip]
+            let beforeTrans = pixel(CapRenderer.shared.frame(
+                project: transProject, at: 3.7, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            let midTrans = pixel(CapRenderer.shared.frame(
+                project: transProject, at: 3.9, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            let afterTrans = pixel(CapRenderer.shared.frame(
+                project: transProject, at: 4.05, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            check("transition short-next timing",
+                  beforeTrans != nil && beforeTrans!.r > 0.8
+                  && beforeTrans!.g < 0.2
+                  && midTrans != nil && midTrans!.r > 0.2
+                  && midTrans!.g > 0.2
+                  && afterTrans != nil && afterTrans!.g > 0.8
+                  && afterTrans!.r < 0.2)
+            // Animation duration + combo opacity actually render:
+            // fade-in over 1s is half at 0.5s; combo fade is
+            // invisible at the loop ends, full mid-loop.
+            var fadeProject = imageProject("selftest-red.png", .none, 0.7)
+            fadeProject.clips[0].animationIn = .fade
+            fadeProject.clips[0].animationDuration = 1
+            let fadeMid = pixel(CapRenderer.shared.frame(
+                project: fadeProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            let fadeDone = pixel(CapRenderer.shared.frame(
+                project: fadeProject, at: 1.5, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            check("animation duration renders r=\(fadeMid?.r ?? -1)",
+                  fadeMid != nil && fadeMid!.r > 0.25 && fadeMid!.r < 0.75
+                  && fadeDone != nil && fadeDone!.r > 0.8)
+            var comboProject = imageProject("selftest-red.png", .none, 0.7)
+            comboProject.clips[0].animationCombo = .fade
+            comboProject.clips[0].animationDuration = 1  // loop period
+            let comboStart = pixel(CapRenderer.shared.frame(
+                project: comboProject, at: 0.02, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            let comboMid = pixel(CapRenderer.shared.frame(
+                project: comboProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            check("combo fade opacity renders",
+                  comboStart != nil && comboStart!.r < 0.25
+                  && comboMid != nil && comboMid!.r > 0.8)
             check("mask ellipse geometry",
                   mCorner != nil && mCorner!.r < 0.2
                   && mCenter != nil && mCenter!.r > 0.8)

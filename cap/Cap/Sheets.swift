@@ -189,20 +189,49 @@ struct EditSheet: View {
                          selected: { clip.transition == $0 }) { kind in
                     store.updateClipDiscrete { $0.transition = kind }
                     store.status = "Transition: \(kind.rawValue)"
+                    // Preview at the cut so the pick is visible.
+                    if let idx = store.project.clips.firstIndex(
+                        where: { $0.id == clip.id }) {
+                        let cut = store.project.clipStart(idx)
+                            + clip.duration
+                            - store.project.overlap(after: idx)
+                        store.playhead = min(max(cut, 0),
+                                             store.project.duration)
+                    }
                 }
+                Text(transitionNote(for: clip))
+                    .font(.caption).foregroundColor(CapTheme.textDim)
                 CapSlider(title: "Duration", value: Binding(
                     get: { clip.transitionDuration },
                     set: { v in store.updateClip { $0.transitionDuration = v } }),
                     range: 0.1...2, format: "%.1fs")
                 Button("Apply transition to all cuts") {
-                    let kind = clip.transition
-                    store.applyToAllClips { $0.transition = kind }
+                    store.applyTransitionToAllCuts(
+                        kind: clip.transition,
+                        duration: clip.transitionDuration)
                 }
                 .buttonStyle(.bordered).tint(CapTheme.accent)
             } else {
                 SelectClipNote()
             }
         }
+    }
+    /// Why a transition may not render, or its effective length
+    /// (capped at half the shorter clip, whatever the slider says).
+    private func transitionNote(for clip: Clip) -> String {
+        guard let idx = store.project.clips.firstIndex(
+            where: { $0.id == clip.id }) else {
+            return "PiP overlay clips don't transition — pick a main clip."
+        }
+        guard idx + 1 < store.project.clips.count else {
+            return "Last clip — add another clip after it for a transition."
+        }
+        guard clip.transition != .none else {
+            return "Pick a transition for the cut to the next clip."
+        }
+        let effective = store.project.overlap(after: idx)
+        return String(format: "Plays for %.1fs at the cut "
+                      + "(capped at half the shorter clip).", effective)
     }
     private func editButton(_ title: String, _ icon: String,
                             action: @escaping () -> Void) -> some View {
@@ -383,8 +412,10 @@ struct AudioSheet: View {
         }
         store.pushUndo()
         var result: [Clip] = []
-        var acc = 0.0
-        for clip in store.project.clips {
+        for (index, clip) in store.project.clips.enumerated() {
+            // Beats are timeline times; clipStart includes transition
+            // overlap (summing durations drifted after a transition).
+            let acc = store.project.clipStart(index)
             let cuts = store.project.beats
                 .filter { $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2 }
                 .map { $0 - acc }.sorted()
@@ -393,13 +424,29 @@ struct AudioSheet: View {
             for i in 0..<(points.count - 1) {
                 var piece = clip
                 piece.id = UUID()
-                piece.trimStart = clip.sourceTime(atLocal: points[i])
-                piece.trimEnd = clip.sourceTime(atLocal: points[i + 1])
+                if clip.freeze {
+                    piece.trimEnd = piece.trimStart
+                        + (points[i + 1] - points[i])
+                } else if clip.reverse {
+                    // Reversed playback shows source end first; the
+                    // first timeline piece owns the later source span.
+                    piece.trimStart = clip.sourceTime(atLocal: points[i + 1])
+                    piece.trimEnd = clip.sourceTime(atLocal: points[i])
+                } else {
+                    piece.trimStart = clip.sourceTime(atLocal: points[i])
+                    piece.trimEnd = clip.sourceTime(atLocal: points[i + 1])
+                }
                 piece.speedCurve = .normal
                 if i < points.count - 2 { piece.transition = .none }
+                // In/out animations belong to the whole clip, not
+                // every beat piece; keyframes rebase to the piece.
+                if i > 0 { piece.animationIn = .none }
+                if i < points.count - 2 { piece.animationOut = .none }
+                piece.keyframes = clip.keyframes
+                    .filter { $0.time >= points[i] && $0.time <= points[i + 1] }
+                    .map { var k = $0; k.time -= points[i]; return k }
                 result.append(piece)
             }
-            acc += clip.duration
         }
         store.project.clips = result
         store.save()
@@ -1039,7 +1086,15 @@ struct AnimationSheet: View {
                      selected: { current == $0 }) { kind in
                 apply(kind)
             }
-            Text("Applies to the selected clip or overlay.")
+            if let duration = currentAnimationDuration {
+                CapSlider(title: "Duration", value: Binding(
+                    get: { duration },
+                    set: { v in setAnimationDuration(v) }),
+                    range: 0.1...2, format: "%.1fs")
+            }
+            Text(slot == "Combo"
+                 ? "Combo loops for the whole clip or overlay."
+                 : "Applies to the selected clip or overlay.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
     }
@@ -1060,6 +1115,41 @@ struct AnimationSheet: View {
         }
         return .none
     }
+    private var currentAnimationDuration: Double? {
+        if let clip = store.selectedClip { return clip.animationDuration }
+        if let overlay = store.selectedOverlay {
+            return overlay.animationDuration
+        }
+        return nil
+    }
+    private func setAnimationDuration(_ v: Double) {
+        if store.selectedClip != nil {
+            store.updateClip { $0.animationDuration = v }
+        } else if store.selectedOverlay != nil {
+            store.updateOverlay { $0.animationDuration = v }
+        }
+    }
+    private func seekToAnimationPreview() {
+        let window = currentAnimationDuration ?? 0.5
+        if let clip = store.selectedClip {
+            let start: Double
+            if let idx = store.project.clips.firstIndex(
+                where: { $0.id == clip.id }) {
+                start = store.project.clipStart(idx)
+            } else {
+                start = clip.startTime
+            }
+            store.playhead = slot == "Out"
+                ? max(start, start + clip.duration - window)
+                : start
+        } else if let overlay = store.selectedOverlay {
+            store.playhead = slot == "Out"
+                ? max(overlay.start, overlay.end - window)
+                : overlay.start
+        }
+        store.playhead = min(max(store.playhead, 0),
+                             store.project.duration)
+    }
     private func apply(_ kind: AnimationKind) {
         if store.selectedClip != nil {
             store.updateClipDiscrete {
@@ -1079,7 +1169,9 @@ struct AnimationSheet: View {
             }
         } else {
             store.status = "Select a clip or overlay first"
+            return
         }
+        seekToAnimationPreview()
     }
 }
 

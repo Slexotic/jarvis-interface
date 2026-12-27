@@ -239,5 +239,53 @@ let karaokeBack = (try? JSONEncoder().encode(karaokeOverlay)).flatMap {
     try? JSONDecoder().decode(Overlay.self, from: $0)
 }
 check("karaoke overlay roundtrip", karaokeBack?.karaoke == true)
+// Transitions/animations (cycle 11): overlap capped by the NEXT
+// clip too, vertical animation direction, combo ping-pong loop,
+// animation window clamping, animationDuration decode/sanitize.
+var shortNext = CapProject()
+var sn1 = Clip(fileName: "a.mp4", name: "a", isImage: false, sourceDuration: 4)
+sn1.transition = .fade; sn1.transitionDuration = 2
+shortNext.clips = [sn1,
+    Clip(fileName: "b.mp4", name: "b", isImage: false, sourceDuration: 0.4)]
+check("overlap capped by short next clip",
+      abs(shortNext.overlap(after: 0) - 0.2) < 0.001
+      && abs(shortNext.duration - 4.2) < 0.001
+      && abs(shortNext.clipStart(1) - 3.8) < 0.001)
+check("slide up starts below", animationTransform(
+    kind: .slideUp, progress: 0, isOut: false, time: 0).dy < 0
+    && animationTransform(
+        kind: .slideDown, progress: 0, isOut: false, time: 0).dy > 0
+    && animationTransform(
+        kind: .rise, progress: 0, isOut: false, time: 0).dy < 0)
+check("bounce hops up", animationTransform(
+    kind: .bounce, progress: 0.25, isOut: false, time: 0).dy > 0)
+check("combo fade ping-pongs", animationTransform(
+    kind: .fade, progress: 0, isOut: false, time: 0,
+    isCombo: true).opacity == 0
+    && animationTransform(
+        kind: .fade, progress: 0.5, isOut: false, time: 0.5,
+        isCombo: true).opacity == 1
+    && animationTransform(
+        kind: .fade, progress: 1, isOut: false, time: 1,
+        isCombo: true).opacity == 0)
+check("animation window clamps",
+      animationWindow(requested: 2, itemDuration: 0.6,
+                      hasIn: true, hasOut: true) == 0.3
+      && animationWindow(requested: 2, itemDuration: 0.6,
+                         hasIn: true, hasOut: false) == 0.6
+      && animationWindow(requested: 0.5, itemDuration: 4,
+                         hasIn: true, hasOut: true) == 0.5)
+let legacyAnim = try? JSONDecoder().decode(
+    Clip.self, from: Data(
+        #"{\"fileName\":\"a.mp4\",\"name\":\"a\",\"sourceDuration\":5}"#.utf8))
+check("legacy animationDuration default",
+      legacyAnim?.animationDuration == 0.5)
+var animClip = Clip(fileName: "a.mp4", name: "a", isImage: false,
+                    sourceDuration: 5)
+animClip.animationDuration = 99
+var animProject = CapProject(); animProject.clips = [animClip]
+animProject.sanitize()
+check("animationDuration sanitized",
+      animProject.clips[0].animationDuration == 2)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

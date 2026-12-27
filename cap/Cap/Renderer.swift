@@ -628,7 +628,10 @@ final class CapRenderer {
         var scaleFactor = kf.scale
         var rotation = kf.rotation
         var opacity = kf.opacity
-        let animWindow = 0.5
+        let animWindow = animationWindow(
+            requested: clip.animationDuration, itemDuration: clip.duration,
+            hasIn: clip.animationIn != .none,
+            hasOut: clip.animationOut != .none)
         if clip.animationIn != .none, t < animWindow {
             let tr = animationTransform(kind: clip.animationIn, progress: t / animWindow,
                                         isOut: false, time: t)
@@ -645,18 +648,27 @@ final class CapRenderer {
         }
         if clip.animationCombo != .none {
             let tr = animationTransform(kind: clip.animationCombo,
-                                        progress: t.truncatingRemainder(dividingBy: 1),
-                                        isOut: false, time: t)
+                                        progress: comboProgress(t, period: clip.animationDuration),
+                                        isOut: false, time: t, isCombo: true)
             dx += tr.dx * canvas.width; dy += tr.dy * canvas.height
             scaleFactor *= tr.scale; rotation += tr.rotation
+            opacity *= tr.opacity
         }
+        // Scale/rotate around the clip's own center (keyframe
+        // position), not the canvas center: a corner PiP with
+        // Pop/Spin orbited instead of growing in place. Rotation is
+        // negated so positive degrees turn clockwise, matching
+        // overlays (UIKit y-down) instead of opposite.
+        let pivot = CGPoint(x: canvas.midX + (kf.x - 0.5) * canvas.width,
+                            y: canvas.midY + (0.5 - kf.y) * canvas.height)
         if scaleFactor != 1 {
-            img = scale(img, by: scaleFactor, around: CGPoint(x: canvas.midX, y: canvas.midY))
+            img = scale(img, by: scaleFactor, around: pivot)
         }
         if rotation != 0 {
-            img = img.transformed(by: CGAffineTransform(translationX: canvas.midX, y: canvas.midY)
-                .rotated(by: rotation * .pi / 180)
-                .translatedBy(x: -canvas.midX, y: -canvas.midY))
+            img = img.transformed(by: CGAffineTransform(
+                translationX: pivot.x, y: pivot.y)
+                .rotated(by: -rotation * .pi / 180)
+                .translatedBy(x: -pivot.x, y: -pivot.y))
         }
         if dx != 0 || dy != 0 {
             img = img.transformed(by: CGAffineTransform(translationX: dx, y: dy))
@@ -680,6 +692,12 @@ final class CapRenderer {
         return img.composited(over: bg).cropped(to: canvas)
     }
 
+    /// Combo loop progress: the duration slider is the loop period.
+    func comboProgress(_ t: Double, period: Double) -> Double {
+        let p = max(0.1, period)
+        return t.truncatingRemainder(dividingBy: p) / p
+    }
+
     func transitionFrame(from a: CIImage, to b: CIImage, kind: TransitionKind,
                          progress p: Double, canvas: CGRect) -> CIImage {
         let e = p * p * (3 - 2 * p)
@@ -689,8 +707,19 @@ final class CapRenderer {
         }
         switch kind {
         case .none: return b
-        case .fade, .dissolve:
+        case .fade:
             return fade(b, e).composited(over: a).cropped(to: canvas)
+        case .dissolve:
+            // Fade plus a slow settle-zoom and softening, so it is
+            // not pixel-identical to Fade.
+            let settled = scale(b, by: 1.06 - 0.06 * e,
+                                around: CGPoint(x: canvas.midX, y: canvas.midY))
+            let soft = settled.clampedToExtent().applyingFilter(
+                "CIGaussianBlur",
+                parameters: [kCIInputRadiusKey:
+                    sin(p * .pi) * 12 * Double(min(canvas.width, canvas.height)) / 1080])
+                .cropped(to: canvas)
+            return fade(soft, e).composited(over: a).cropped(to: canvas)
         case .slideLeft:
             let moved = b.transformed(by: CGAffineTransform(
                 translationX: (1 - e) * canvas.width, y: 0))
@@ -717,31 +746,48 @@ final class CapRenderer {
             return fade(b, e).composited(over: zoomed).cropped(to: canvas)
         case .blur, .whip:
             let radius = sin(p * .pi) * (kind == .whip ? 60 : 35) * Double(min(canvas.width, canvas.height)) / 1080
-            let blurredA = a.applyingFilter("CIGaussianBlur",
-                                            parameters: [kCIInputRadiusKey: radius])
-            let blurredB = b.applyingFilter("CIGaussianBlur",
-                                            parameters: [kCIInputRadiusKey: radius])
+            // Clamp first or the blur darkens the frame edges.
+            let blurredA = a.clampedToExtent().applyingFilter(
+                "CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                .cropped(to: canvas)
+            var blurredB = b.clampedToExtent().applyingFilter(
+                "CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                .cropped(to: canvas)
+            if kind == .whip {
+                // Directional: the incoming clip whips across.
+                blurredB = blurredB.transformed(by: CGAffineTransform(
+                    translationX: (1 - e) * canvas.width * 0.35, y: 0))
+            }
             return fade(blurredB, e).composited(over: blurredA).cropped(to: canvas)
         case .flashWhite, .flashBlack, .dipWhite, .dipBlack:
             let white = kind == .flashWhite || kind == .dipWhite
             let base = p < 0.5 ? a : b
-            let alpha = sin(p * .pi)
+            // Flash hits fast and decays; Dip is a smooth bell.
+            let isFlash = kind == .flashWhite || kind == .flashBlack
+            let alpha = isFlash ? pow(sin(p * .pi), 0.35) : sin(p * .pi)
             let overlay = CIImage(color: CIColor(red: white ? 1 : 0, green: white ? 1 : 0,
                                                  blue: white ? 1 : 0,
                                                  alpha: CGFloat(alpha))).cropped(to: canvas)
             return overlay.composited(over: base).cropped(to: canvas)
         case .glitch, .rgbSplit:
             let shift = sin(p * .pi) * 26 * Double(min(canvas.width, canvas.height)) / 1080
-            let split = rgbSplit(b, shift: shift, canvas: canvas)
+            var split = rgbSplit(b, shift: shift, canvas: canvas)
+            if kind == .glitch {
+                // Extra horizontal tear/jitter on top of the split.
+                let tear = sin(p * 90) * sin(p * .pi)
+                    * Double(min(canvas.width, canvas.height)) / 1080 * 18
+                split = split.transformed(by: CGAffineTransform(
+                    translationX: tear, y: tear * 0.15))
+            }
             return fade(split, e).composited(over: a).cropped(to: canvas)
         case .spin:
             let spun = b.transformed(by: CGAffineTransform(translationX: canvas.midX, y: canvas.midY)
-                .rotated(by: (1 - e) * .pi)
+                .rotated(by: -(1 - e) * .pi)
                 .scaledBy(x: 0.5 + 0.5 * e, y: 0.5 + 0.5 * e)
                 .translatedBy(x: -canvas.midX, y: -canvas.midY))
             return fade(spun, e).composited(over: a).cropped(to: canvas)
         case .bounce:
-            let dy = -abs(sin(p * .pi * 2)) * (1 - p) * canvas.height * 0.15
+            let dy = abs(sin(p * .pi * 2)) * (1 - p) * canvas.height * 0.15
             let moved = b.transformed(by: CGAffineTransform(translationX: 0, y: dy))
             return fade(moved, e).composited(over: a).cropped(to: canvas)
         case .shake:
@@ -756,16 +802,25 @@ final class CapRenderer {
         let local = t - o.start
         guard local >= 0, local < o.duration else { return nil }
         var text = o.text
-        if o.animationIn == .typewriter {
-            let span = min(0.8, max(0.1, o.duration * 0.8))
-            let chars = max(1, Int(Double(text.count) * min(1, local / span)))
+        let window = animationWindow(
+            requested: o.animationDuration, itemDuration: o.duration,
+            hasIn: o.animationIn != .none, hasOut: o.animationOut != .none)
+        if o.animationIn == .typewriter, local < window {
+            // Typing speed follows the duration slider.
+            let chars = max(1, Int(Double(text.count)
+                                   * min(1, local / window)))
+            text = String(text.prefix(chars))
+        } else if o.animationOut == .typewriter,
+                  o.duration - local < window {
+            // Reverse-type: characters delete through the out window.
+            let remaining = max(0, (o.duration - local) / window)
+            let chars = Int(Double(text.count) * remaining)
             text = String(text.prefix(chars))
         }
         let kf = interpolateKeyframes(o.keyframes, at: local,
             fallback: (o.x, o.y, o.scale, o.rotation, o.opacity))
         var dx = 0.0, dy = 0.0, scaleFactor = kf.scale
         var rotation = kf.rotation, opacity = kf.opacity
-        let window = min(0.45, max(0.05, o.duration / 3))
         if o.animationIn != .none, local < window {
             let tr = animationTransform(kind: o.animationIn, progress: local / window,
                                         isOut: false, time: local)
@@ -782,9 +837,10 @@ final class CapRenderer {
         }
         if o.animationCombo != .none {
             let tr = animationTransform(kind: o.animationCombo,
-                                        progress: local.truncatingRemainder(dividingBy: 1),
-                                        isOut: false, time: local)
-            dx += tr.dx; dy += tr.dy; scaleFactor *= tr.scale; rotation += tr.rotation
+                                        progress: comboProgress(local, period: o.animationDuration),
+                                        isOut: false, time: local, isCombo: true)
+            dx += tr.dx; dy += tr.dy; scaleFactor *= tr.scale
+            rotation += tr.rotation; opacity *= tr.opacity
         }
 
         let size = canvas.size
@@ -970,8 +1026,13 @@ final class CapRenderer {
             // Transition into next clip overlaps the tail of this clip.
             if clip.transition != .none, index + 1 < project.clips.count {
                 let remaining = clip.duration - local
-                let td = min(clip.transitionDuration, clip.duration / 2)
-                if remaining < td {
+                // Same overlap the timeline uses (capped by BOTH
+                // clips). Capping only by this clip started the
+                // transition before the overlap when the next clip
+                // was short, previewed it past its end, then
+                // jump-cut mid-transition at the real cut point.
+                let td = project.overlap(after: index)
+                if td > 0.001, remaining < td {
                     let next = project.clips[index + 1]
                     let nextFrame = clipFrame(next, local: td - remaining,
                                               project: project, canvas: canvas,

@@ -432,6 +432,21 @@ final class CapStore: ObservableObject {
         save(); status = "Applied to all clips"
     }
 
+    /// Transition on every main-track cut. The last clip has no next
+    /// clip and PiP overlay clips have no cuts, so neither gets one
+    /// (apply-to-all previously stamped both, where it did nothing).
+    func applyTransitionToAllCuts(kind: TransitionKind, duration: Double) {
+        pushUndo()
+        for i in project.clips.indices.dropLast() {
+            project.clips[i].transition = kind
+            project.clips[i].transitionDuration = duration
+        }
+        save()
+        status = project.clips.count > 1
+            ? "Transition applied to all cuts"
+            : "Add another clip for a transition"
+    }
+
     func addOverlayClip(fileName: String, name: String, isImage: Bool) async {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0

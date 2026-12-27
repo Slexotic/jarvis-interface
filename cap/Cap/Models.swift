@@ -203,6 +203,7 @@ struct Clip: Codable, Identifiable, Equatable {
     var animationIn: AnimationKind = .none
     var animationOut: AnimationKind = .none
     var animationCombo: AnimationKind = .none
+    var animationDuration = 0.5   // in/out window seconds
     var maskShape = "none"              // none|rect|ellipse|split
     var maskFeather = 0.3
     var chromaHue = 120.0               // degrees
@@ -279,6 +280,7 @@ struct Overlay: Codable, Identifiable, Equatable {
     var animationIn: AnimationKind = .none
     var animationOut: AnimationKind = .none
     var animationCombo: AnimationKind = .none
+    var animationDuration = 0.5   // in/out window seconds
     var keyframes: [Keyframe] = []
     /// Karaoke captions: highlight the currently-spoken word
     /// (word timing proportional to word length). Default off so
@@ -452,26 +454,60 @@ func interpolateKeyframes(_ kfs: [Keyframe], at t: Double,
 }
 
 /// Animation transform for in/out/combo at local time.
-func animationTransform(kind: AnimationKind, progress p: Double, isOut: Bool, time: Double)
+/// dy is in "up is positive" units: the clip renderer adds it to a CI
+/// (bottom-left origin) translation and the overlay renderer subtracts
+/// it from a top-left-origin center, so positive dy starts ABOVE the
+/// final spot. Slide Up must therefore start at negative dy (below)
+/// and rise to 0 — the signs were previously swapped vs transitions.
+func animationTransform(kind: AnimationKind, progress p: Double, isOut: Bool,
+                        time: Double, isCombo: Bool = false)
     -> (dx: Double, dy: Double, scale: Double, rotation: Double, opacity: Double) {
-    // p: 0...1 through the animation window. Combo uses time directly.
-    let q = isOut ? 1 - p : p
+    // p: 0...1 through the animation window. Combo loops every second:
+    // ping-pong the progress so the loop point has no visible jump
+    // (a plain restart snapped fade/slide/spin back every second).
+    let clamped = min(max(p, 0), 1)
+    let q: Double
+    if isCombo {
+        q = clamped < 0.5 ? clamped * 2 : (1 - clamped) * 2
+    } else {
+        q = isOut ? 1 - clamped : clamped
+    }
     let e = 1 - pow(1 - q, 3)
     switch kind {
     case .none: return (0, 0, 1, 0, 1)
     case .fade: return (0, 0, 1, 0, e)
     case .pop: return (0, 0, 0.5 + 0.5 * e + sin(q * .pi) * 0.15, 0, e)
-    case .slideUp: return (0, (1 - e) * 0.25, 1, 0, e)
-    case .slideDown: return (0, -(1 - e) * 0.25, 1, 0, e)
+    case .slideUp: return (0, -(1 - e) * 0.25, 1, 0, e)
+    case .slideDown: return (0, (1 - e) * 0.25, 1, 0, e)
     case .slideLeft: return ((1 - e) * 0.3, 0, 1, 0, e)
     case .slideRight: return (-(1 - e) * 0.3, 0, 1, 0, e)
     case .zoom: return (0, 0, 0.3 + 0.7 * e, 0, e)
     case .spin: return (0, 0, 1, (1 - e) * 180, e)
-    case .bounce: return (0, -abs(sin(q * .pi * 2)) * (1 - q) * 0.12, 1, 0, e)
-    case .shake: return (sin(time * 40) * 0.01, cos(time * 34) * 0.008, 1, sin(time * 30) * 2, 1)
-    case .pulse: return (0, 0, 1 + sin(time * 6) * 0.06, 0, 1)
-    case .typewriter, .rise: return (0, (1 - e) * 0.05, 1, 0, e)
+    case .bounce: return (0, abs(sin(q * .pi * 2)) * (1 - q) * 0.12, 1, 0, e)
+    case .shake:
+        // Envelope by e so In grows in and Out actually exits
+        // instead of snapping off mid-offset at the window end.
+        return (sin(time * 40) * 0.01 * e, cos(time * 34) * 0.008 * e,
+                1, sin(time * 30) * 2 * e, e)
+    case .pulse:
+        return (0, 0, 1 + sin(time * 6) * 0.06 * e, 0, e)
+    case .typewriter:
+        // Character reveal is overlay-text-only (renderer); as a combo
+        // or on a clip it pulses instead of silently doing a rise.
+        if isCombo { return (0, 0, 1 + sin(time * 6) * 0.06, 0, 1) }
+        return (0, -(1 - e) * 0.05, 1, 0, e)
+    case .rise: return (0, -(1 - e) * 0.05, 1, 0, e)
     }
+}
+
+/// In/out animation window for an item: the requested duration, but
+/// never more than the item itself — and when both in and out are set
+/// each gets at most half, so a short clip still reaches full
+/// visibility in the middle instead of overlapping fades.
+func animationWindow(requested: Double, itemDuration: Double,
+                     hasIn: Bool, hasOut: Bool) -> Double {
+    let cap = max(0.001, (hasIn && hasOut) ? itemDuration / 2 : itemDuration)
+    return min(max(requested, min(0.05, cap)), cap)
 }
 
 // MARK: - Tolerant decoding
@@ -558,6 +594,7 @@ extension Clip {
         animationIn = c.enumValue("animationIn", animationIn)
         animationOut = c.enumValue("animationOut", animationOut)
         animationCombo = c.enumValue("animationCombo", animationCombo)
+        animationDuration = c.value("animationDuration", animationDuration)
         maskShape = c.value("maskShape", maskShape)
         maskFeather = c.value("maskFeather", maskFeather)
         chromaHue = c.value("chromaHue", chromaHue)
@@ -595,6 +632,7 @@ extension Overlay {
         animationIn = c.enumValue("animationIn", animationIn)
         animationOut = c.enumValue("animationOut", animationOut)
         animationCombo = c.enumValue("animationCombo", animationCombo)
+        animationDuration = c.value("animationDuration", animationDuration)
         keyframes = c.value("keyframes", keyframes)
         karaoke = c.value("karaoke", karaoke)
     }
@@ -649,6 +687,7 @@ extension CapProject {
                 clip.trimEnd = nil
             }
             clip.transitionDuration = min(max(clip.transitionDuration, 0), 3)
+            clip.animationDuration = min(max(clip.animationDuration, 0.1), 2)
             clip.volume = min(max(clip.volume, 0), 1.5)
             clip.opacity = min(max(clip.opacity, 0), 1)
             clip.scale = min(max(clip.scale, 0.05), 10)
@@ -683,7 +722,28 @@ extension CapProject {
             overlays[i].duration = max(0.1, overlays[i].duration)
             overlays[i].start = max(0, overlays[i].start)
             overlays[i].opacity = min(max(overlays[i].opacity, 0), 1)
+            overlays[i].animationDuration = min(
+                max(overlays[i].animationDuration, 0.1), 2)
+            overlays[i].scale = min(max(overlays[i].scale, 0.05), 10)
+            overlays[i].x = min(max(overlays[i].x, -1), 2)
+            overlays[i].y = min(max(overlays[i].y, -1), 2)
+            overlays[i].fontSize = min(max(overlays[i].fontSize, 8), 400)
+            overlays[i].strokeWidth = min(max(overlays[i].strokeWidth, 0), 30)
         }
+        func cleanKeyframes(_ kfs: inout [Keyframe]) {
+            for i in kfs.indices {
+                kfs[i].time = max(0, kfs[i].time)
+                kfs[i].scale = min(max(kfs[i].scale, 0.05), 10)
+                kfs[i].opacity = min(max(kfs[i].opacity, 0), 1)
+                kfs[i].x = min(max(kfs[i].x, -1), 2)
+                kfs[i].y = min(max(kfs[i].y, -1), 2)
+            }
+        }
+        for i in clips.indices { cleanKeyframes(&clips[i].keyframes) }
+        for i in overlayClips.indices {
+            cleanKeyframes(&overlayClips[i].keyframes)
+        }
+        for i in overlays.indices { cleanKeyframes(&overlays[i].keyframes) }
         beats = beats.filter { $0 >= 0 }.sorted()
         func cleanAudio(_ track: inout AudioTrack?) {
             guard var t = track else { return }
@@ -726,8 +786,8 @@ func parseCaptionTimestamp(_ token: String) -> Double? {
         return Int(String(sub))
     }
     let secPieces = parts[parts.count - 1].split(
-        whereSeparator: { $0 == "," || $0 == "." },
-        omittingEmptySubsequences: false)
+        omittingEmptySubsequences: false,
+        whereSeparator: { $0 == "," || $0 == "." })
     guard secPieces.count == 1 || secPieces.count == 2,
           let seconds = digits(secPieces[0]), seconds < 60,
           let minutes = digits(parts[parts.count - 2]) else { return nil }
@@ -780,11 +840,20 @@ func stripCaptionMarkup(_ s: String) -> String {
 /// overlaps to the next line's start (same-start duplicates keep
 /// the longest). Shared by import and export so they agree.
 func normalizedCaptionLines(_ lines: [CaptionLine]) -> [CaptionLine] {
-    let cleaned = lines
-        .map { (start: max(0, $0.start), end: $0.end, text: $0.text) }
-        .filter { $0.end > $0.start
-            && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        .sorted { $0.start != $1.start ? $0.start < $1.start : $0.end > $1.end }
+    // Broken into typed steps: the chained tuple expression timed
+    // out the type checker on CI (cycle 10 compile failure).
+    var cleaned: [CaptionLine] = []
+    for line in lines {
+        let start = max(0.0, line.start)
+        let text = line.text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if line.end > start, !text.isEmpty {
+            cleaned.append((start: start, end: line.end, text: line.text))
+        }
+    }
+    cleaned.sort {
+        $0.start != $1.start ? $0.start < $1.start : $0.end > $1.end
+    }
     var kept: [CaptionLine] = []
     for line in cleaned {
         if var last = kept.last {

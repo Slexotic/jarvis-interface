@@ -10,7 +10,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Keyframes (position/scale/rotation/opacity) — Cap: clips + overlays, add at playhead, interpolated.
 - Speed: normal 0.1–10x, curve (Montage/Hero/Bullet/Flash/Ramp/Smooth), reverse, freeze — Cap: all.
 - Transitions library — Cap: 19 kinds, duration control, between-clip diamond.
-- Animation In/Out/Combo — Cap: 13 kinds on clips + overlays.
+- Animation In/Out/Combo — Cap: 13 kinds on clips + overlays, in/out duration slider (0.1–2s, clamped to item), combo loops ping-pong.
 - Filters / Adjust (brightness contrast saturation exposure temp tint hue sharpen vignette grain fade HSL-ish) — Cap: 20 filters + full adjust sliders, apply-to-all.
 - Effects (video/body) — Cap: 24 effects incl blur/glow/shake/zoom punch/glitch/RGB/old film/light leak/strobe/mirror/kaleidoscope/fisheye/twirl/mosaic/posterize/invert/letterbox/chroma/sharpen/dreamy + retouch/relight/person cutout.
 - Mask (rect/ellipse/split, feather), chroma key, blend via opacity — Cap: mask+feather, chroma hue key, person segmentation cutout (Vision).
