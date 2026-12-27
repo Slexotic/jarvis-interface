@@ -277,7 +277,7 @@ check("animation window clamps",
                          hasIn: true, hasOut: true) == 0.5)
 let legacyAnim = try? JSONDecoder().decode(
     Clip.self, from: Data(
-        #"{\"fileName\":\"a.mp4\",\"name\":\"a\",\"sourceDuration\":5}"#.utf8))
+        #"{"fileName":"a.mp4","name":"a","sourceDuration":5}"#.utf8))
 check("legacy animationDuration default",
       legacyAnim?.animationDuration == 0.5)
 var animClip = Clip(fileName: "a.mp4", name: "a", isImage: false,
