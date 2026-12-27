@@ -66,7 +66,7 @@ enum SelfTest {
         let legacyProject = try? JSONDecoder().decode(
             CapProject.self, from: Data(legacy.utf8))
         check("legacy project decode",
-              legacyProject?.clips.first?.transition == .none
+              legacyProject?.clips.first?.transition == TransitionKind.none
               && legacyProject?.fps == 30)
 
         check("caption timeline map", abs(captionTimelineTime(

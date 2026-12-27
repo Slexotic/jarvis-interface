@@ -36,7 +36,7 @@ check("legacy decode", legacyProject != nil)
 check("legacy speed \(String(describing: legacyProject?.clips.first?.speed))",
       legacyProject?.clips.first?.speed == 1)
 check("legacy transition \(String(describing: legacyProject?.clips.first?.transition))",
-      legacyProject?.clips.first?.transition == .none)
+      legacyProject?.clips.first?.transition == TransitionKind.none)
 check("legacy curve \(String(describing: legacyProject?.clips.first?.speedCurve))",
       legacyProject?.clips.first?.speedCurve == .normal)
 check("legacy ratio \(String(describing: legacyProject?.ratio))",
