@@ -105,6 +105,7 @@ echo "::notice::Built Cap-unsigned.ipa"
 } > /tmp/cap-sim.log 2>&1 || {
   tail -40 /tmp/cap-sim.log
   echo "::error::SIMULATOR TEST FAILED tail: $(tail -c 1100 /tmp/cap-sim.log | tr '\n' ' ' | tr -d '%')"
+  echo "::error::cap-sim-selftest: $(cat /tmp/cap-selftest.log 2>/dev/null | tr '\n' ' ' | cut -c1-900)"
   exit 1
 }
 tail -20 /tmp/cap-sim.log
