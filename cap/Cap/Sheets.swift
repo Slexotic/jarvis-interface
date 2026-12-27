@@ -1352,21 +1352,31 @@ struct ProjectSheet: View {
             }
             if !store.savedProjects.isEmpty {
                 Text("Saved projects").font(.headline)
-                ForEach(store.savedProjects, id: \.self) { name in
-                    Button {
-                        store.openSaved(name)
-                    } label: {
-                        HStack {
-                            Image(systemName: "film").foregroundColor(CapTheme.accent)
-                            Text(name).foregroundColor(.white)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .foregroundColor(CapTheme.textDim)
+                ForEach(store.savedProjects) { info in
+                    HStack(spacing: 10) {
+                        Button {
+                            store.openSaved(info)
+                        } label: {
+                            HStack {
+                                Image(systemName: "film").foregroundColor(CapTheme.accent)
+                                Text(info.name).foregroundColor(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundColor(CapTheme.textDim)
+                            }
                         }
-                        .padding(12)
-                        .background(CapTheme.panelLight)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        Button { store.duplicateSaved(info) } label: {
+                            Image(systemName: "plus.square.on.square")
+                                .foregroundColor(CapTheme.accent)
+                        }
+                        Button { store.deleteSaved(info) } label: {
+                            Image(systemName: "trash")
+                                .foregroundColor(.red)
+                        }
                     }
+                    .padding(12)
+                    .background(CapTheme.panelLight)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
             Text("Templates").font(.headline)

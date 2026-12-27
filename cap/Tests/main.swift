@@ -28,5 +28,31 @@ check("freeze duration", abs(frozen.duration - 3) < 0.001)
 check("freeze source", abs(frozen.sourceTime(atLocal: 1.5) - 2) < 0.001)
 check("catalogs", TransitionKind.allCases.count >= 18
       && FilterKind.allCases.count >= 18 && EffectKind.allCases.count >= 24)
+// Legacy save from an older build: missing fields + unknown enum raw
+// value must decode with defaults, never fail (which wiped projects).
+let legacy = #"{"name":"Old Edit","clips":[{"fileName":"a.mp4","name":"a","sourceDuration":5,"transition":"BogusKind","speedCurve":"Nope"}],"overlays":[{"kind":"text","text":"hi"}]}"#
+let legacyProject = try? JSONDecoder().decode(CapProject.self, from: Data(legacy.utf8))
+check("legacy decode", legacyProject != nil)
+check("legacy defaults", legacyProject?.clips.first?.speed == 1
+      && legacyProject?.clips.first?.transition == .none
+      && legacyProject?.clips.first?.speedCurve == .normal
+      && legacyProject?.ratio == .portrait
+      && legacyProject?.fps == 30
+      && legacyProject?.overlays.first?.fontSize == 72)
+check("legacy hasContent", legacyProject?.hasContent == true)
+// Round trip preserves project identity (saved-file key).
+var identified = CapProject(); identified.name = "Keep Me"
+let roundTrip = (try? JSONEncoder().encode(identified)).flatMap {
+    try? JSONDecoder().decode(CapProject.self, from: $0)
+}
+check("project id roundtrip", roundTrip?.id == identified.id
+      && roundTrip?.name == "Keep Me")
+// Sanitize clamps hostile values.
+var hostile = CapProject(); hostile.fps = 9999
+var badClip = Clip(fileName: "b.mp4", name: "b", isImage: false, sourceDuration: -4)
+badClip.speed = 500; badClip.trimStart = -2
+hostile.clips = [badClip]; hostile.sanitize()
+check("sanitize", hostile.fps == 120 && hostile.clips[0].speed == 10
+      && hostile.clips[0].trimStart == 0 && hostile.clips[0].sourceDuration == 3)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

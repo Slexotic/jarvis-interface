@@ -635,14 +635,22 @@ struct ExportSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .disabled(exporter.isExporting || store.project.clips.isEmpty)
+            if exporter.isExporting {
+                Button("Cancel export") { exporter.cancelExport() }
+                    .foregroundColor(.red)
+            }
             if let url = exporter.exportedURL {
                 HStack(spacing: 10) {
                     Button { exporter.saveToPhotos() } label: {
-                        Label("Save to Photos", systemImage: "photo.badge.plus")
+                        Label(exporter.savedToPhotos ? "Saved to Photos"
+                                : exporter.savingToPhotos ? "Saving…"
+                                : "Save to Photos",
+                              systemImage: "photo.badge.plus")
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                             .background(CapTheme.panelLight)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                    .disabled(exporter.savingToPhotos || exporter.savedToPhotos)
                     ShareLink(item: url) {
                         Label("Share", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity).padding(.vertical, 12)

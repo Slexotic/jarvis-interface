@@ -270,6 +270,8 @@ struct AudioTrack: Codable, Equatable {
 }
 
 struct CapProject: Codable, Equatable {
+    var id = UUID()
+    var version = 1
     var name = "Untitled Edit"
     var ratio: CanvasRatio = .portrait
     var fps = 30
@@ -390,5 +392,192 @@ func animationTransform(kind: AnimationKind, progress p: Double, isOut: Bool, ti
     case .shake: return (sin(time * 40) * 0.01, cos(time * 34) * 0.008, 1, sin(time * 30) * 2, 1)
     case .pulse: return (0, 0, 1 + sin(time * 6) * 0.06, 0, 1)
     case .typewriter, .rise: return (0, (1 - e) * 0.05, 1, 0, e)
+    }
+}
+
+// MARK: - Tolerant decoding
+// Synthesized Decodable ignores property defaults: adding a field in a
+// future build would make every older saved project fail to decode and
+// load as blank. These decoders fall back to defaults for missing or
+// unknown values so old projects always open.
+struct CapKey: CodingKey {
+    var stringValue: String
+    init(_ s: String) { stringValue = s }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    var intValue: Int? { nil }
+    init?(intValue: Int) { nil }
+}
+extension KeyedDecodingContainer where K == CapKey {
+    func value<T: Decodable>(_ key: String, _ fallback: T) -> T {
+        ((try? decodeIfPresent(T.self, forKey: CapKey(key))) ?? nil) ?? fallback
+    }
+    func optionalValue<T: Decodable>(_ key: String) -> T? {
+        (try? decodeIfPresent(T.self, forKey: CapKey(key))) ?? nil
+    }
+    func enumValue<E: RawRepresentable>(_ key: String, _ fallback: E) -> E
+        where E.RawValue == String {
+        let raw: String? = optionalValue(key)
+        guard let raw else { return fallback }
+        return E(rawValue: raw) ?? fallback
+    }
+}
+extension Adjust {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init()
+        brightness = c.value("brightness", brightness)
+        contrast = c.value("contrast", contrast)
+        saturation = c.value("saturation", saturation)
+        exposure = c.value("exposure", exposure)
+        temperature = c.value("temperature", temperature)
+        tint = c.value("tint", tint)
+        hue = c.value("hue", hue)
+        sharpen = c.value("sharpen", sharpen)
+        vignette = c.value("vignette", vignette)
+        grain = c.value("grain", grain)
+        fade = c.value("fade", fade)
+        highlights = c.value("highlights", highlights)
+        shadows = c.value("shadows", shadows)
+    }
+}
+extension Keyframe {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init(time: c.value("time", 0.0))
+        id = c.value("id", id)
+        x = c.value("x", x); y = c.value("y", y)
+        scale = c.value("scale", scale)
+        rotation = c.value("rotation", rotation)
+        opacity = c.value("opacity", opacity)
+    }
+}
+extension Clip {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init(fileName: c.value("fileName", ""),
+                  name: c.value("name", "Clip"),
+                  isImage: c.value("isImage", false),
+                  sourceDuration: c.value("sourceDuration", 3.0))
+        id = c.value("id", id)
+        trimStart = c.value("trimStart", trimStart)
+        trimEnd = c.optionalValue("trimEnd")
+        speed = c.value("speed", speed)
+        speedCurve = c.enumValue("speedCurve", speedCurve)
+        reverse = c.value("reverse", reverse)
+        freeze = c.value("freeze", freeze)
+        volume = c.value("volume", volume)
+        muted = c.value("muted", muted)
+        audioFadeIn = c.value("audioFadeIn", audioFadeIn)
+        audioFadeOut = c.value("audioFadeOut", audioFadeOut)
+        filter = c.enumValue("filter", filter)
+        filterAmount = c.value("filterAmount", filterAmount)
+        effect = c.enumValue("effect", effect)
+        effectAmount = c.value("effectAmount", effectAmount)
+        adjust = c.value("adjust", adjust)
+        transition = c.enumValue("transition", transition)
+        transitionDuration = c.value("transitionDuration", transitionDuration)
+        animationIn = c.enumValue("animationIn", animationIn)
+        animationOut = c.enumValue("animationOut", animationOut)
+        animationCombo = c.enumValue("animationCombo", animationCombo)
+        maskShape = c.value("maskShape", maskShape)
+        maskFeather = c.value("maskFeather", maskFeather)
+        chromaHue = c.value("chromaHue", chromaHue)
+        scale = c.value("scale", scale)
+        rotation = c.value("rotation", rotation)
+        opacity = c.value("opacity", opacity)
+        posX = c.value("posX", posX)
+        posY = c.value("posY", posY)
+        startTime = c.value("startTime", startTime)
+        keyframes = c.value("keyframes", keyframes)
+    }
+}
+extension Overlay {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init()
+        id = c.value("id", id)
+        kind = c.enumValue("kind", kind)
+        text = c.value("text", text)
+        symbol = c.value("symbol", symbol)
+        start = c.value("start", start)
+        duration = c.value("duration", duration)
+        x = c.value("x", x); y = c.value("y", y)
+        scale = c.value("scale", scale)
+        rotation = c.value("rotation", rotation)
+        opacity = c.value("opacity", opacity)
+        fontSize = c.value("fontSize", fontSize)
+        fontName = c.value("fontName", fontName)
+        colorHex = c.value("colorHex", colorHex)
+        strokeHex = c.value("strokeHex", strokeHex)
+        strokeWidth = c.value("strokeWidth", strokeWidth)
+        shadow = c.value("shadow", shadow)
+        backgroundHex = c.optionalValue("backgroundHex")
+        letterSpacing = c.value("letterSpacing", letterSpacing)
+        animationIn = c.enumValue("animationIn", animationIn)
+        animationOut = c.enumValue("animationOut", animationOut)
+        animationCombo = c.enumValue("animationCombo", animationCombo)
+        keyframes = c.value("keyframes", keyframes)
+    }
+}
+extension AudioTrack {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init(fileName: c.value("fileName", ""),
+                  name: c.value("name", "Audio"),
+                  sourceDuration: c.value("sourceDuration", 0.0))
+        start = c.value("start", start)
+        trimStart = c.value("trimStart", trimStart)
+        volume = c.value("volume", volume)
+        fadeIn = c.value("fadeIn", fadeIn)
+        fadeOut = c.value("fadeOut", fadeOut)
+        speed = c.value("speed", speed)
+    }
+}
+extension CapProject {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CapKey.self)
+        self.init()
+        id = c.value("id", id)
+        version = c.value("version", version)
+        name = c.value("name", name)
+        ratio = c.enumValue("ratio", ratio)
+        fps = c.value("fps", fps)
+        backgroundHex = c.value("backgroundHex", backgroundHex)
+        backgroundBlur = c.value("backgroundBlur", backgroundBlur)
+        clips = c.value("clips", clips)
+        overlayClips = c.value("overlayClips", overlayClips)
+        overlays = c.value("overlays", overlays)
+        music = c.optionalValue("music")
+        voice = c.optionalValue("voice")
+        beats = c.value("beats", beats)
+    }
+    var hasContent: Bool {
+        !clips.isEmpty || !overlayClips.isEmpty || !overlays.isEmpty
+            || music != nil || voice != nil
+    }
+    /// Clamp values that would break playback/export if a save was
+    /// hand-edited or written by a buggy build.
+    mutating func sanitize() {
+        fps = min(max(fps, 1), 120)
+        func clean(_ clip: inout Clip) {
+            clip.speed = min(max(clip.speed, 0.1), 10)
+            clip.trimStart = max(0, clip.trimStart)
+            if clip.sourceDuration <= 0 { clip.sourceDuration = 3 }
+            if let end = clip.trimEnd, end <= clip.trimStart {
+                clip.trimEnd = nil
+            }
+            clip.transitionDuration = min(max(clip.transitionDuration, 0), 3)
+            clip.volume = min(max(clip.volume, 0), 1.5)
+            clip.opacity = min(max(clip.opacity, 0), 1)
+            clip.scale = min(max(clip.scale, 0.05), 10)
+        }
+        for i in clips.indices { clean(&clips[i]) }
+        for i in overlayClips.indices { clean(&overlayClips[i]) }
+        for i in overlays.indices {
+            overlays[i].duration = max(0.1, overlays[i].duration)
+            overlays[i].start = max(0, overlays[i].start)
+            overlays[i].opacity = min(max(overlays[i].opacity, 0), 1)
+        }
+        beats = beats.filter { $0 >= 0 }.sorted()
     }
 }

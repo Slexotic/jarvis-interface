@@ -12,16 +12,24 @@ final class CapRenderer {
     private var imageCache: [String: CIImage] = [:]
     private let lock = NSLock()
     private let renderLock = NSLock()
+    /// Longest source-frame dimension to decode, matched to the canvas
+    /// being rendered so 4K export uses full source detail while the
+    /// small preview stays fast. (Was a fixed 1080x1920 box, which
+    /// capped landscape at 1080 wide and made 4K an upscale.)
+    var sourceCap: CGFloat = 1920
 
     func generator(for url: URL) -> AVAssetImageGenerator {
         lock.lock(); defer { lock.unlock() }
-        if let g = generators[url.lastPathComponent] { return g }
+        if let g = generators[url.lastPathComponent] {
+            g.maximumSize = CGSize(width: sourceCap, height: sourceCap)
+            return g
+        }
         let asset = AVURLAsset(url: url)
         let g = AVAssetImageGenerator(asset: asset)
         g.appliesPreferredTrackTransform = true
         g.requestedTimeToleranceBefore = CMTime(seconds: 0.04, preferredTimescale: 600)
         g.requestedTimeToleranceAfter = CMTime(seconds: 0.04, preferredTimescale: 600)
-        g.maximumSize = CGSize(width: 1080, height: 1920)
+        g.maximumSize = CGSize(width: sourceCap, height: sourceCap)
         generators[url.lastPathComponent] = g
         return g
     }
@@ -667,6 +675,7 @@ final class CapRenderer {
         let canvas = CGRect(x: 0, y: 0,
                             width: Double(size.w) * scale,
                             height: Double(size.h) * scale)
+        sourceCap = max(1080, max(canvas.width, canvas.height))
         var img = CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
         if let (index, local) = project.clipIndex(at: t) {
             let clip = project.clips[index]

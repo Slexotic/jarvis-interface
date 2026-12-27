@@ -196,12 +196,12 @@ struct RootView: View {
             HStack {
                 Text("Projects").font(.headline)
                 Spacer()
-                if !store.project.clips.isEmpty {
+                if store.project.hasContent {
                     Button("Continue editing") { inEditor = true }
                         .font(.caption.bold()).foregroundColor(CapTheme.accent)
                 }
             }
-            if store.project.clips.isEmpty && store.savedProjects.isEmpty {
+            if !store.project.hasContent && store.savedProjects.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "film.stack")
                         .font(.largeTitle).foregroundColor(CapTheme.textDim)
@@ -215,16 +215,25 @@ struct RootView: View {
                 .background(CapTheme.panel)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             } else {
-                if !store.project.clips.isEmpty {
+                if store.project.hasContent {
                     projectRow(name: store.project.name,
                                detail: "\(store.project.clips.count) clips · \(timeText(store.project.duration)) · \(store.project.ratio.rawValue)") {
                         inEditor = true
                     }
                 }
-                ForEach(store.savedProjects, id: \.self) { name in
-                    projectRow(name: name, detail: "Saved project") {
-                        store.openSaved(name)
-                        inEditor = true
+                ForEach(store.savedProjects) { info in
+                    projectRow(name: info.name, detail: "Saved project") {
+                        if store.openSaved(info) { inEditor = true }
+                    }
+                    .contextMenu {
+                        Button { store.duplicateSaved(info) } label: {
+                            Label("Duplicate", systemImage: "plus.square.on.square")
+                        }
+                        Button(role: .destructive) {
+                            store.deleteSaved(info)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
                     }
                 }
             }
@@ -274,7 +283,7 @@ struct RootView: View {
         Button {
             tab = index
             if index == 2 { store.newProject(); inEditor = true }
-            if index == 0, !store.project.clips.isEmpty { inEditor = true }
+            if index == 0, store.project.hasContent { inEditor = true }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)

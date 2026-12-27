@@ -61,6 +61,13 @@ enum SelfTest {
         let data = try? JSONEncoder().encode(project)
         let back = data.flatMap { try? JSONDecoder().decode(CapProject.self, from: $0) }
         check("project codable", back?.overlays.count == 1)
+        // Legacy save (missing fields, unknown enum) must still decode.
+        let legacy = #"{"name":"Old","clips":[{"fileName":"a.mp4","name":"a","sourceDuration":5,"transition":"Bogus"}]}"#
+        let legacyProject = try? JSONDecoder().decode(
+            CapProject.self, from: Data(legacy.utf8))
+        check("legacy project decode",
+              legacyProject?.clips.first?.transition == .none
+              && legacyProject?.fps == 30)
 
         lines.append(failures == 0 ? "ALL SELFTESTS PASSED"
                      : "\(failures) SELFTEST(S) FAILED")

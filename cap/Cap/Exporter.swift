@@ -9,6 +9,10 @@ final class CapExporter: ObservableObject {
     @Published var progress = 0.0
     @Published var status = ""
     @Published var exportedURL: URL? = nil
+    @Published var savingToPhotos = false
+    @Published var savedToPhotos = false
+    private var cancelRequested = false
+    func cancelExport() { cancelRequested = true }
 
     /// One audible source in the audio build, aligned with a composition
     /// audio track (same order). Volume/fades are applied via an audio mix
@@ -78,19 +82,41 @@ final class CapExporter: ObservableObject {
                 start: max(0, start), end: max(0, start) + outDuration))
         }
 
+        // Speed-curve clips: slice audio into segments that follow the
+        // curve mapping, so sound stays in sync with the picture
+        // instead of drifting at constant speed.
+        func addClipAudio(_ clip: Clip, start: Double) {
+            guard clip.speedCurve != .normal else {
+                addSource(fileName: clip.fileName, trimStart: clip.trimStart,
+                          sourceSpan: clip.sourceSpan, start: start,
+                          speed: clip.speed, volume: clip.volume,
+                          fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut)
+                return
+            }
+            let steps = 24
+            for step in 0..<steps {
+                let p0 = Double(step) / Double(steps)
+                let p1 = Double(step + 1) / Double(steps)
+                let srcStart = clip.trimStart
+                    + clip.speedCurve.map(p0) * clip.sourceSpan
+                let srcSpan = (clip.speedCurve.map(p1)
+                    - clip.speedCurve.map(p0)) * clip.sourceSpan
+                let outSpan = clip.duration / Double(steps)
+                guard srcSpan > 0.02, outSpan > 0 else { continue }
+                addSource(fileName: clip.fileName, trimStart: srcStart,
+                          sourceSpan: srcSpan, start: start + p0 * clip.duration,
+                          speed: srcSpan / outSpan, volume: clip.volume,
+                          fadeIn: step == 0 ? clip.audioFadeIn : 0,
+                          fadeOut: step == steps - 1 ? clip.audioFadeOut : 0)
+            }
+        }
         for (i, clip) in project.clips.enumerated() {
             guard !clip.isImage, !clip.muted, !clip.reverse, !clip.freeze else { continue }
-            addSource(fileName: clip.fileName, trimStart: clip.trimStart,
-                      sourceSpan: clip.sourceSpan, start: project.clipStart(i),
-                      speed: clip.speed, volume: clip.volume,
-                      fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut)
+            addClipAudio(clip, start: project.clipStart(i))
         }
         for clip in project.overlayClips {
             guard !clip.isImage, !clip.muted, !clip.reverse, !clip.freeze else { continue }
-            addSource(fileName: clip.fileName, trimStart: clip.trimStart,
-                      sourceSpan: clip.sourceSpan, start: clip.startTime,
-                      speed: clip.speed, volume: clip.volume,
-                      fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut)
+            addClipAudio(clip, start: clip.startTime)
         }
         for audio in [project.music, project.voice] {
             guard let audio else { continue }
@@ -146,18 +172,31 @@ final class CapExporter: ObservableObject {
 
     func export(project: CapProject, resolution: Int,
                 mediaURL: @escaping (String) -> URL) async {
+        guard !isExporting else { return }
         guard !project.clips.isEmpty else { status = "Add a clip first"; return }
-        isExporting = true; progress = 0; exportedURL = nil
+        isExporting = true; progress = 0; cancelRequested = false
+        savedToPhotos = false
+        if let old = exportedURL {
+            try? FileManager.default.removeItem(at: old)
+            exportedURL = nil
+        }
         status = "Rendering…"
         let size = project.ratio.size
         let scale = Double(resolution) / Double(min(size.w, size.h))
         let width = Int(Double(size.w) * scale) / 2 * 2
         let height = Int(Double(size.h) * scale) / 2 * 2
         let fps = max(1, project.fps)
-        let totalFrames = max(1, Int(project.duration * Double(fps)))
+        let totalFrames = max(1, Int(ceil(project.duration * Double(fps))))
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("cap-video-\(UUID().uuidString).mp4")
-        let final = FileManager.default.temporaryDirectory
+        // Final export lives in Documents/exports (tmp can be purged
+        // by iOS while the share sheet is open); old exports pruned.
+        let docs = FileManager.default.urls(for: .documentDirectory,
+                                            in: .userDomainMask)[0]
+        let exportsDir = docs.appendingPathComponent("exports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: exportsDir,
+                                                 withIntermediateDirectories: true)
+        let final = exportsDir
             .appendingPathComponent("Cap-\(UUID().uuidString).mp4")
 
         do {
@@ -167,7 +206,7 @@ final class CapExporter: ObservableObject {
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: width * height * 8,
+                    AVVideoAverageBitRateKey: min(max(Int(Double(width * height * fps) * 0.2), 2_000_000), 45_000_000),
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 ],
             ]
@@ -181,11 +220,17 @@ final class CapExporter: ObservableObject {
                     kCVPixelBufferHeightKey as String: height,
                 ])
             writer.add(input)
-            writer.startWriting()
+            guard writer.startWriting() else {
+                throw writer.error ?? NSError(domain: "Cap", code: 6,
+                    userInfo: [NSLocalizedDescriptionKey: "Render could not start"])
+            }
             writer.startSession(atSourceTime: .zero)
+            var appendedFrames = 0
 
             for frame in 0..<totalFrames {
+                if cancelRequested { throw CancellationError() }
                 while !input.isReadyForMoreMediaData {
+                    if cancelRequested { throw CancellationError() }
                     if writer.status == .failed || writer.status == .cancelled {
                         throw writer.error ?? NSError(domain: "Cap", code: 4,
                             userInfo: [NSLocalizedDescriptionKey: "Render failed"])
@@ -213,13 +258,19 @@ final class CapExporter: ObservableObject {
                     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
                 }
                 CVPixelBufferUnlockBaseAddress(buffer, [])
-                if !adaptor.append(buffer, withPresentationTime:
-                    CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))),
-                   writer.status == .failed {
+                guard adaptor.append(buffer, withPresentationTime:
+                    CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps)))
+                else {
                     throw writer.error ?? NSError(domain: "Cap", code: 5,
                         userInfo: [NSLocalizedDescriptionKey: "Render failed"])
                 }
+                appendedFrames += 1
                 progress = Double(frame) / Double(totalFrames) * 0.85
+            }
+            guard appendedFrames > 0, appendedFrames * 2 >= totalFrames else {
+                throw NSError(domain: "Cap", code: 7,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "Render failed — frames could not be produced"])
             }
             input.markAsFinished()
             await writer.finishWriting()
@@ -234,14 +285,17 @@ final class CapExporter: ObservableObject {
             status = "Adding audio…"
             let videoAsset = AVURLAsset(url: tmp)
             let built = Self.audioBuild(project: project, mediaURL: mediaURL)
+            if cancelRequested { throw CancellationError() }
             let mix = AVMutableComposition()
-            if let vTrack = mix.addMutableTrack(withMediaType: .video,
+            guard let vTrack = mix.addMutableTrack(withMediaType: .video,
                                                 preferredTrackID: kCMPersistentTrackID_Invalid),
-               let source = videoAsset.tracks(withMediaType: .video).first {
-                try vTrack.insertTimeRange(
-                    CMTimeRange(start: .zero, duration: videoAsset.duration),
-                    of: source, at: .zero)
+               let source = videoAsset.tracks(withMediaType: .video).first else {
+                throw NSError(domain: "Cap", code: 8,
+                    userInfo: [NSLocalizedDescriptionKey: "Render produced no video"])
             }
+            try vTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: videoAsset.duration),
+                of: source, at: .zero)
             var muxTracks: [AVAssetTrack] = []
             var muxSegments: [AudioSegment] = []
             let builtTracks = built.composition.tracks(withMediaType: .audio)
@@ -277,24 +331,55 @@ final class CapExporter: ObservableObject {
             progress = 1
             exportedURL = final
             status = "Exported — no watermark"
+            pruneExports(in: exportsDir, keeping: final)
+        } catch is CancellationError {
+            status = "Export cancelled"
+            try? FileManager.default.removeItem(at: final)
         } catch {
             status = "Export failed: \(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: final)
         }
+        try? FileManager.default.removeItem(at: tmp)
         isExporting = false
     }
 
+    private func pruneExports(in dir: URL, keeping current: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey]))
+            ?? []
+        let sorted = files.filter { $0.pathExtension == "mp4" }.sorted {
+            let a = (try? $0.resourceValues(
+                forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                ?? .distantPast
+            let b = (try? $1.resourceValues(
+                forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                ?? .distantPast
+            return a > b
+        }
+        for file in sorted.dropFirst(3) where file != current {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     func saveToPhotos() {
-        guard let url = exportedURL else { return }
+        guard let url = exportedURL, !savingToPhotos, !savedToPhotos else { return }
+        savingToPhotos = true
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] auth in
             guard auth == .authorized || auth == .limited else {
-                Task { @MainActor in self?.status = "Photos access denied" }
+                Task { @MainActor in
+                    self?.savingToPhotos = false
+                    self?.status = "Photos access denied"
+                }
                 return
             }
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            }) { success, _ in
+            }) { success, error in
                 Task { @MainActor in
-                    self?.status = success ? "Saved to Photos" : "Save failed"
+                    self?.savingToPhotos = false
+                    self?.savedToPhotos = success
+                    self?.status = success ? "Saved to Photos"
+                        : "Save failed: \(error?.localizedDescription ?? "unknown error")"
                 }
             }
         }
