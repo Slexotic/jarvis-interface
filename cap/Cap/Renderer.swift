@@ -157,8 +157,8 @@ final class CapRenderer {
         }
         if adj.shadows < 0, let filter = CIFilter(name: "CIColorControls") {
             filter.setValue(img, forKey: kCIInputImageKey)
-            filter.setValue(adj.shadows * 0.04, forKey: kCIInputBrightnessKey)
-            filter.setValue(1 - adj.shadows * 0.1, forKey: kCIInputContrastKey)
+            filter.setValue(adj.shadows * 0.08, forKey: kCIInputBrightnessKey)
+            filter.setValue(1 - adj.shadows * 0.05, forKey: kCIInputContrastKey)
             img = filter.outputImage ?? img
         }
         if clip.filter == .sepia, amt > 0,
@@ -450,8 +450,12 @@ final class CapRenderer {
                             // Despill: pull the dominant channel toward
                             // the runner-up so edges lose the key color.
                             let sorted = [rf, gf, bf].sorted()
+                            // Half-strength: full despill plus
+                            // premultiplication double-darkened
+                            // partially keyed pixels (CI selftest:
+                            // chroma at 0.7 rendered near-black).
                             let cap = sorted[2]
-                                - (sorted[2] - sorted[1]) * strength
+                                - (sorted[2] - sorted[1]) * strength * 0.5
                             rf = min(rf, cap); gf = min(gf, cap)
                             bf = min(bf, cap)
                         }
