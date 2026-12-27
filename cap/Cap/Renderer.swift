@@ -450,12 +450,12 @@ final class CapRenderer {
                             // Despill: pull the dominant channel toward
                             // the runner-up so edges lose the key color.
                             let sorted = [rf, gf, bf].sorted()
-                            // Half-strength: full despill plus
+                            // Light despill only: full despill plus
                             // premultiplication double-darkened
                             // partially keyed pixels (CI selftest:
                             // chroma at 0.7 rendered near-black).
                             let cap = sorted[2]
-                                - (sorted[2] - sorted[1]) * strength * 0.5
+                                - (sorted[2] - sorted[1]) * strength * 0.15
                             rf = min(rf, cap); gf = min(gf, cap)
                             bf = min(bf, cap)
                         }

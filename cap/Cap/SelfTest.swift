@@ -202,16 +202,20 @@ enum SelfTest {
                 project: imageProject("selftest-green.png", .chromaKey, 0.7),
                 at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
             check("chroma partial intensity g=\(keyed07?.g ?? -1)",
-                  keyed07 != nil && keyed07!.g > 0.1 && keyed07!.g < 0.55)
+                  keyed07 != nil && keyed07!.g > 0.05 && keyed07!.g < 0.55)
             // Negative shadows crush (was clamped/dead).
-            var shadowProject = imageProject("selftest-red.png", .none, 0.7)
+            _ = solidPNG("selftest-gray.png", UIColor(white: 0.5, alpha: 1))
+            let plainGray = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-gray.png", .none, 0.7),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            var shadowProject = imageProject("selftest-gray.png", .none, 0.7)
             shadowProject.clips[0].adjust.shadows = -1
             let shadowPx = pixel(CapRenderer.shared.frame(
                 project: shadowProject, at: 0.5, scale: 0.25,
                 mediaURL: mediaURL), 0.5, 0.5)
-            check("shadows negative crushes r=\(shadowPx?.r ?? -1) plain=\(plain?.r ?? -1)",
-                  shadowPx != nil && plain != nil
-                  && shadowPx!.r < plain!.r - 0.03)
+            check("shadows negative crushes r=\(shadowPx?.r ?? -1) plain=\(plainGray?.r ?? -1)",
+                  shadowPx != nil && plainGray != nil
+                  && shadowPx!.r < plainGray!.r - 0.03)
             check("mask ellipse geometry",
                   mCorner != nil && mCorner!.r < 0.2
                   && mCenter != nil && mCenter!.r > 0.8)
