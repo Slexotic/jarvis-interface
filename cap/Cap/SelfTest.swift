@@ -71,6 +71,153 @@ enum SelfTest {
 
         check("caption timeline map", abs(captionTimelineTime(
             source: 7, trimStart: 2, speed: 2, timelineStart: 3) - 5.5) < 0.001)
+
+        // Pixel-level render checks. The old gate only checked a frame
+        // was non-nil, which passed while screen-scale bitmaps put
+        // text/masks off-canvas and intensity-0 effects still applied.
+        func pixel(_ image: UIImage?, _ fx: Double, _ fy: Double)
+            -> (r: Double, g: Double, b: Double)? {
+            guard let cg = image?.cgImage else { return nil }
+            let w = cg.width, h = cg.height
+            var buf = [UInt8](repeating: 0, count: w * h * 4)
+            guard let ctx = CGContext(
+                data: &buf, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            // CGContext origin is bottom-left; fy is from the top.
+            let x = min(w - 1, max(0, Int(fx * Double(w))))
+            let y = min(h - 1, max(0, Int((1 - fy) * Double(h))))
+            let i = (y * w + x) * 4
+            return (Double(buf[i]) / 255, Double(buf[i + 1]) / 255,
+                    Double(buf[i + 2]) / 255)
+        }
+        func solidPNG(_ name: String, _ color: UIColor) -> Bool {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let img = UIGraphicsImageRenderer(
+                size: CGSize(width: 64, height: 64), format: format)
+                .image { c in
+                    color.setFill()
+                    c.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+                }
+            let media = docs.appendingPathComponent("media")
+            try? FileManager.default.createDirectory(
+                at: media, withIntermediateDirectories: true)
+            guard let data = img.pngData() else { return false }
+            return (try? data.write(
+                to: media.appendingPathComponent(name))) != nil
+        }
+        let mediaURL: (String) -> URL = {
+            docs.appendingPathComponent("media").appendingPathComponent($0)
+        }
+        // Text overlay must actually land on canvas (white on black).
+        var textProject = CapProject()
+        textProject.backgroundBlur = false
+        var cap = Overlay(kind: .text, text: "CAP", start: 0, duration: 2)
+        cap.fontSize = 200
+        textProject.overlays = [cap]
+        let textFrame = CapRenderer.shared.frame(
+            project: textProject, at: 0.5, scale: 0.25,
+            mediaURL: mediaURL)
+        var brightest = 0.0
+        for fy in stride(from: 0.35, through: 0.65, by: 0.02) {
+            for fx in stride(from: 0.2, through: 0.8, by: 0.02) {
+                if let px = pixel(textFrame, fx, fy) {
+                    brightest = max(brightest, px.r)
+                }
+            }
+        }
+        check("text overlay on canvas", brightest > 0.7)
+        // Solid red image clip: invert at intensity 0 is identity,
+        // at 1 it inverts; chroma key removes green to background.
+        if solidPNG("selftest-red.png", .red),
+           solidPNG("selftest-green.png", .green) {
+            func imageProject(_ file: String, _ effect: EffectKind,
+                              _ amount: Double) -> CapProject {
+                var pr = CapProject()
+                pr.backgroundBlur = false
+                var c = Clip(fileName: file, name: file, isImage: true,
+                             sourceDuration: 3)
+                c.effect = effect; c.effectAmount = amount
+                pr.clips = [c]
+                return pr
+            }
+            let plain = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-red.png", .none, 0.7),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            let invert0 = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-red.png", .invert, 0),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            let invert1 = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-red.png", .invert, 1),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            check("invert intensity 0 identity",
+                  plain != nil && invert0 != nil
+                  && abs(plain!.r - invert0!.r) < 0.05 && plain!.r > 0.8)
+            check("invert intensity 1 inverts",
+                  invert1 != nil && invert1!.r < 0.2 && invert1!.g > 0.8)
+            let keyed = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-green.png", .chromaKey, 1),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            check("chroma key to background",
+                  keyed != nil && keyed!.g < 0.2)
+            // PiP overlay at t=0 must not cover the main clip corners.
+            var pipProject = imageProject("selftest-red.png", .none, 0.7)
+            var pip = Clip(fileName: "selftest-green.png", name: "pip",
+                           isImage: true, sourceDuration: 3)
+            pip.startTime = 0; pip.scale = 0.4
+            pip.posX = 0.5; pip.posY = 0.5
+            pipProject.overlayClips = [pip]
+            let pipFrame = CapRenderer.shared.frame(
+                project: pipProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL)
+            let corner = pixel(pipFrame, 0.05, 0.05)
+            let center = pixel(pipFrame, 0.5, 0.5)
+            check("pip overlay corners transparent",
+                  corner != nil && corner!.r > 0.8 && corner!.g < 0.2
+                  && center != nil && center!.g > 0.8)
+            // Masked main clip: corner shows background, center clip.
+            var maskProject = imageProject("selftest-red.png", .none, 0.7)
+            maskProject.clips[0].maskShape = "ellipse"
+            maskProject.clips[0].maskFeather = 0
+            let maskFrame = CapRenderer.shared.frame(
+                project: maskProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL)
+            let mCorner = pixel(maskFrame, 0.03, 0.03)
+            let mCenter = pixel(maskFrame, 0.5, 0.5)
+            // Vignette darkens corners, not the center.
+            let vigFrame = CapRenderer.shared.frame(
+                project: imageProject("selftest-red.png", .vignette, 1),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL)
+            let vCorner = pixel(vigFrame, 0.02, 0.02)
+            let vCenter = pixel(vigFrame, 0.5, 0.5)
+            check("vignette corner darkens",
+                  vCorner != nil && vCenter != nil
+                  && vCorner!.r < vCenter!.r - 0.15)
+            // Chroma at partial intensity partially keys (no opaque
+            // ghost rectangle, no full key either).
+            let keyed07 = pixel(CapRenderer.shared.frame(
+                project: imageProject("selftest-green.png", .chromaKey, 0.7),
+                at: 0.5, scale: 0.25, mediaURL: mediaURL), 0.5, 0.5)
+            check("chroma partial intensity",
+                  keyed07 != nil && keyed07!.g > 0.1 && keyed07!.g < 0.55)
+            // Negative shadows crush (was clamped/dead).
+            var shadowProject = imageProject("selftest-red.png", .none, 0.7)
+            shadowProject.clips[0].adjust.shadows = -1
+            let shadowPx = pixel(CapRenderer.shared.frame(
+                project: shadowProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL), 0.5, 0.5)
+            check("shadows negative crushes",
+                  shadowPx != nil && plain != nil
+                  && shadowPx!.r < plain!.r - 0.03)
+            check("mask ellipse geometry",
+                  mCorner != nil && mCorner!.r < 0.2
+                  && mCenter != nil && mCenter!.r > 0.8)
+        } else {
+            check("selftest media written", false)
+        }
         lines.append(failures == 0 ? "ALL SELFTESTS PASSED"
                      : "\(failures) SELFTEST(S) FAILED")
         let url = docs.appendingPathComponent("selftest.log")

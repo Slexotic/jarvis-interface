@@ -57,9 +57,18 @@ check("project id roundtrip", roundTrip?.id == identified.id
 var hostile = CapProject(); hostile.fps = 9999
 var badClip = Clip(fileName: "b.mp4", name: "b", isImage: false, sourceDuration: -4)
 badClip.speed = 500; badClip.trimStart = -2
+badClip.effectAmount = 100; badClip.filterAmount = -3
+badClip.maskFeather = 50; badClip.chromaHue = -120
+badClip.adjust.temperature = 9; badClip.adjust.grain = 7
 hostile.clips = [badClip]; hostile.sanitize()
 check("sanitize", hostile.fps == 120 && hostile.clips[0].speed == 10
-      && hostile.clips[0].trimStart == 0 && hostile.clips[0].sourceDuration == 3)
+      && hostile.clips[0].trimStart == 0 && hostile.clips[0].sourceDuration == 3
+      && hostile.clips[0].effectAmount == 1
+      && hostile.clips[0].filterAmount == 0
+      && hostile.clips[0].maskFeather == 1
+      && hostile.clips[0].chromaHue == 240
+      && hostile.clips[0].adjust.temperature == 1
+      && hostile.clips[0].adjust.grain == 1)
 // Caption source->timeline mapping (trim/speed/position).
 check("caption map plain", abs(captionTimelineTime(
     source: 5, trimStart: 0, speed: 1, timelineStart: 0) - 5) < 0.001)

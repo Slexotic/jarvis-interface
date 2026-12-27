@@ -395,6 +395,11 @@ final class CapStore: ObservableObject {
     func applyToAllClips(_ change: (inout Clip) -> Void) {
         pushUndo()
         for i in project.clips.indices { change(&project.clips[i]) }
+        // "All clips" includes PiP overlay clips; previously applying
+        // from a selected overlay changed only the main track.
+        for i in project.overlayClips.indices {
+            change(&project.overlayClips[i])
+        }
         save(); status = "Applied to all clips"
     }
 

@@ -795,7 +795,14 @@ struct EffectsSheet: View {
                 ChipGrid(items: EffectKind.allCases, title: { $0.rawValue },
                          icon: { $0.icon },
                          selected: { clip.effect == $0 }) { effect in
-                    store.updateClipDiscrete { $0.effect = effect }
+                    store.updateClipDiscrete {
+                        $0.effect = effect
+                        // A key/cutout at the generic 0.7 default
+                        // looks broken (partial ghost); start full.
+                        if effect == .chromaKey || effect == .personCutout {
+                            $0.effectAmount = 1
+                        }
+                    }
                 }
                 CapSlider(title: "Intensity", value: Binding(
                     get: { clip.effectAmount },
@@ -808,7 +815,11 @@ struct EffectsSheet: View {
                 }
                 Button("Apply effect to all clips") {
                     let effect = clip.effect, amount = clip.effectAmount
-                    store.applyToAllClips { $0.effect = effect; $0.effectAmount = amount }
+                    let hue = clip.chromaHue
+                    store.applyToAllClips {
+                        $0.effect = effect; $0.effectAmount = amount
+                        $0.chromaHue = hue
+                    }
                 }
                 .buttonStyle(.bordered).tint(CapTheme.accent)
             } else { SelectClipNote() }
@@ -1381,7 +1392,11 @@ struct AISheet: View {
         guard !lines.isEmpty else { store.status = "Write a script first"; return }
         // Gradient background image clip.
         let size = CGSize(width: 1080, height: 1920)
-        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+        // scale 1: default screen scale made this a 3240x5760 PNG.
+        let bgFormat = UIGraphicsImageRendererFormat()
+        bgFormat.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: bgFormat)
+            .image { ctx in
             let colors = [UIColor(red: 0, green: 0.45, blue: 0.55, alpha: 1).cgColor,
                           UIColor(red: 0.35, green: 0.15, blue: 0.65, alpha: 1).cgColor]
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),

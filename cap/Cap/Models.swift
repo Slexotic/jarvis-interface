@@ -572,6 +572,30 @@ extension CapProject {
             clip.volume = min(max(clip.volume, 0), 1.5)
             clip.opacity = min(max(clip.opacity, 0), 1)
             clip.scale = min(max(clip.scale, 0.05), 10)
+            // Effect/filter values feed blur radii and cube math: a
+            // hand-edited 100 would hang the renderer, not just look odd.
+            clip.filterAmount = min(max(clip.filterAmount, 0), 1)
+            clip.effectAmount = min(max(clip.effectAmount, 0), 1)
+            clip.maskFeather = min(max(clip.maskFeather, 0), 1)
+            clip.chromaHue = clip.chromaHue.truncatingRemainder(
+                dividingBy: 360)
+            if clip.chromaHue < 0 { clip.chromaHue += 360 }
+            clip.posX = min(max(clip.posX, -1), 2)
+            clip.posY = min(max(clip.posY, -1), 2)
+            clip.startTime = max(0, clip.startTime)
+            clip.adjust.brightness = min(max(clip.adjust.brightness, -0.5), 0.5)
+            clip.adjust.contrast = min(max(clip.adjust.contrast, 0.5), 1.5)
+            clip.adjust.saturation = min(max(clip.adjust.saturation, 0), 2)
+            clip.adjust.exposure = min(max(clip.adjust.exposure, -2), 2)
+            clip.adjust.temperature = min(max(clip.adjust.temperature, -1), 1)
+            clip.adjust.tint = min(max(clip.adjust.tint, -1), 1)
+            clip.adjust.hue = min(max(clip.adjust.hue, -180), 180)
+            clip.adjust.sharpen = min(max(clip.adjust.sharpen, 0), 1)
+            clip.adjust.vignette = min(max(clip.adjust.vignette, 0), 1)
+            clip.adjust.grain = min(max(clip.adjust.grain, 0), 1)
+            clip.adjust.fade = min(max(clip.adjust.fade, 0), 1)
+            clip.adjust.highlights = min(max(clip.adjust.highlights, -1), 1)
+            clip.adjust.shadows = min(max(clip.adjust.shadows, -1), 1)
         }
         for i in clips.indices { clean(&clips[i]) }
         for i in overlayClips.indices { clean(&overlayClips[i]) }

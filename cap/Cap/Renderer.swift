@@ -17,6 +17,27 @@ final class CapRenderer {
     /// small preview stays fast. (Was a fixed 1080x1920 box, which
     /// capped landscape at 1080 wide and made 4K an upscale.)
     var sourceCap: CGFloat = 1920
+    private var chromaCubes: [Int: Data] = [:]
+    private var maskCache: [String: CIImage] = [:]
+    private let personLock = NSLock()
+    private lazy var personRequest: VNGeneratePersonSegmentationRequest = {
+        let r = VNGeneratePersonSegmentationRequest()
+        r.qualityLevel = .balanced
+        r.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return r
+    }()
+
+    /// Canvas sizes here are PIXELS. UIGraphicsImageRenderer defaults to
+    /// the screen scale (2x/3x), so a 1080-wide canvas silently became a
+    /// 3240-wide bitmap and the flip/crop math put text, stickers and
+    /// masks off-canvas on device. Pin scale to 1 everywhere we draw
+    /// into canvas coordinates.
+    static func pixelRenderer(size: CGSize) -> UIGraphicsImageRenderer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format)
+    }
 
     func generator(for url: URL) -> AVAssetImageGenerator {
         lock.lock(); defer { lock.unlock() }
@@ -70,7 +91,7 @@ final class CapRenderer {
         return CIColor(red: r, green: g, blue: b, alpha: CGFloat(alpha))
     }
 
-    func grade(_ image: CIImage, clip: Clip) -> CIImage {
+    func grade(_ image: CIImage, clip: Clip, unit: Double = 1) -> CIImage {
         var img = image
         let f = clip.filter.grade
         let amt = clip.filterAmount
@@ -79,7 +100,7 @@ final class CapRenderer {
             filter.setValue(img, forKey: kCIInputImageKey)
             filter.setValue(f.b * amt + adj.brightness, forKey: kCIInputBrightnessKey)
             filter.setValue(1 + (f.c - 1) * amt + (adj.contrast - 1), forKey: kCIInputContrastKey)
-            filter.setValue(max(0, 1 + (f.s - 1) * amt + (adj.saturation - 1)), forKey: kCIInputSaturationKey)
+            filter.setValue(min(2, max(0, 1 + (f.s - 1) * amt + (adj.saturation - 1))), forKey: kCIInputSaturationKey)
             img = filter.outputImage ?? img
         }
         if adj.exposure != 0, let filter = CIFilter(name: "CIExposureAdjust") {
@@ -90,9 +111,14 @@ final class CapRenderer {
         let tempShift = f.t * amt + adj.temperature
         if tempShift != 0 || adj.tint != 0, let filter = CIFilter(name: "CITemperatureAndTint") {
             filter.setValue(img, forKey: kCIInputImageKey)
-            filter.setValue(CIVector(x: 6500 - tempShift * 2500, y: adj.tint * 80),
-                            forKey: "inputNeutral")
-            filter.setValue(CIVector(x: 6500, y: 0), forKey: "inputTargetNeutral")
+            // Warm = target white point BELOW 6500K (neutral 6500 ->
+            // target 5000 warms). The old code moved inputNeutral the
+            // other way, so Warm/Cold filters and the Temperature
+            // slider were inverted. Tint: + = magenta, - = green.
+            filter.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+            filter.setValue(CIVector(x: 6500 - tempShift * 2500,
+                                     y: adj.tint * 80),
+                            forKey: "inputTargetNeutral")
             img = filter.outputImage ?? img
         }
         if adj.hue != 0, let filter = CIFilter(name: "CIHueAdjust") {
@@ -103,13 +129,43 @@ final class CapRenderer {
         if adj.sharpen > 0, let filter = CIFilter(name: "CISharpenLuminance") {
             filter.setValue(img, forKey: kCIInputImageKey)
             filter.setValue(adj.sharpen * 1.5, forKey: kCIInputSharpnessKey)
+            filter.setValue(1.69 * unit, forKey: kCIInputRadiusKey)
             img = filter.outputImage ?? img
         }
         if adj.highlights != 0 || adj.shadows != 0,
            let filter = CIFilter(name: "CIHighlightShadowAdjust") {
             filter.setValue(img, forKey: kCIInputImageKey)
-            filter.setValue(1 + adj.highlights * 0.5, forKey: "inputHighlightAmount")
-            filter.setValue(adj.shadows * 0.8, forKey: "inputShadowAmount")
+            // inputHighlightAmount is 0...1 with 1 = unchanged and
+            // lower = darker highlights, so 1 + positive was clamped
+            // away (the whole + half of the slider did nothing).
+            // Negative slider darkens highlights here; positive is
+            // applied as a lift below.
+            filter.setValue(adj.highlights < 0 ? 1 + adj.highlights * 0.8 : 1,
+                            forKey: "inputHighlightAmount")
+            // inputShadowAmount is 0...1 (0 = unchanged); the negative
+            // half of the slider was clamped/dead. Negative shadows
+            // crush via the dip below.
+            filter.setValue(max(0, adj.shadows) * 0.8,
+                            forKey: "inputShadowAmount")
+            img = filter.outputImage ?? img
+        }
+        if adj.highlights > 0, let filter = CIFilter(name: "CIColorControls") {
+            filter.setValue(img, forKey: kCIInputImageKey)
+            filter.setValue(adj.highlights * 0.07, forKey: kCIInputBrightnessKey)
+            filter.setValue(1 + adj.highlights * 0.08, forKey: kCIInputContrastKey)
+            img = filter.outputImage ?? img
+        }
+        if adj.shadows < 0, let filter = CIFilter(name: "CIColorControls") {
+            filter.setValue(img, forKey: kCIInputImageKey)
+            filter.setValue(adj.shadows * 0.04, forKey: kCIInputBrightnessKey)
+            filter.setValue(1 - adj.shadows * 0.1, forKey: kCIInputContrastKey)
+            img = filter.outputImage ?? img
+        }
+        if clip.filter == .sepia, amt > 0,
+           let filter = CIFilter(name: "CISepiaTone") {
+            // Sepia was just desaturate+warm; use the real tone curve.
+            filter.setValue(img, forKey: kCIInputImageKey)
+            filter.setValue(0.85 * amt, forKey: kCIInputIntensityKey)
             img = filter.outputImage ?? img
         }
         if adj.fade > 0 {
@@ -124,33 +180,89 @@ final class CapRenderer {
 
     func effect(_ image: CIImage, clip: Clip, local t: Double, canvas: CGRect) -> CIImage {
         var img = image
-        let a = clip.effectAmount
+        let a = min(max(clip.effectAmount, 0), 1)
+        // Pixel radii/shifts were absolute: preview renders at 0.35x
+        // and 4K export at 2x, so blur/shake/mosaic looked ~6x stronger
+        // in preview than in the export. Scale by canvas width.
+        let u = Double(min(canvas.width, canvas.height)) / 1080
+        func fadeAlpha(_ image: CIImage, _ alpha: Double) -> CIImage {
+            image.applyingFilter("CIColorMatrix", parameters: [
+                "inputAVector": CIVector(x: 0, y: 0, z: 0,
+                                         w: CGFloat(alpha))])
+        }
+        func grainOverlay(_ image: CIImage, amount: Double) -> CIImage {
+            // CIRandomGenerator is idempotent: unshifted, the same
+            // noise froze to the screen every frame. Offset by a
+            // time hash and scale features with the canvas.
+            guard let noise = CIFilter(name: "CIRandomGenerator")?
+                .outputImage else { return image }
+            let seed = Int(floor(t * 24))
+            let ox = Double((seed * 37) % 512), oy = Double((seed * 91) % 512)
+            let shifted = noise
+                .transformed(by: CGAffineTransform(scaleX: u, y: u))
+                .transformed(by: CGAffineTransform(translationX: ox * u,
+                                                   y: oy * u))
+                .cropped(to: canvas)
+            let gray = shifted.applyingFilter("CIColorControls",
+                parameters: [kCIInputSaturationKey: 0,
+                             kCIInputBrightnessKey: -0.38,
+                             kCIInputContrastKey: 0.6])
+            return fadeAlpha(gray, amount).applyingFilter(
+                "CIOverlayBlendMode",
+                parameters: [kCIInputBackgroundImageKey: image])
+                .cropped(to: canvas)
+        }
+        func vignette(_ image: CIImage, _ amount: Double) -> CIImage {
+            // CIVignette.inputRadius is normalized (~1), not pixels;
+            // canvas.width*0.75 was CIVignetteEffect semantics on the
+            // wrong filter. Use CIVignetteEffect with pixel radius.
+            image.applyingFilter("CIVignetteEffect", parameters: [
+                kCIInputCenterKey: CIVector(x: canvas.midX, y: canvas.midY),
+                kCIInputRadiusKey: min(canvas.width, canvas.height) * 0.72,
+                kCIInputIntensityKey: min(max(amount, 0), 1),
+                "inputFalloff": 0.55]).cropped(to: canvas)
+        }
+        // Adjust vignette/grain BEFORE the effect: after chroma/person
+        // cutout they speckled/darkened the transparent keyed area and
+        // composited over the clip underneath.
+        if clip.adjust.vignette > 0 {
+            img = vignette(img, clip.adjust.vignette)
+        }
+        if clip.adjust.grain > 0 {
+            img = grainOverlay(img, amount: clip.adjust.grain * 0.25)
+        }
+        let preEffect = img
         func apply(_ name: String, _ values: [String: Any]) {
             guard let filter = CIFilter(name: name) else { return }
-            filter.setValue(img, forKey: kCIInputImageKey)
+            // Clamp edges: blur/distortion of a canvas-extent image
+            // samples transparent black outside and darkens/tears
+            // the frame borders.
+            filter.setValue(img.clampedToExtent(), forKey: kCIInputImageKey)
             for (k, v) in values { filter.setValue(v, forKey: k) }
             if let out = filter.outputImage { img = out.cropped(to: canvas) }
         }
         switch clip.effect {
         case .none: break
-        case .blur: apply("CIGaussianBlur", [kCIInputRadiusKey: a * 30])
+        case .blur: apply("CIGaussianBlur", [kCIInputRadiusKey: a * 30 * u])
         case .dreamy:
-            let blurred = img.applyingFilter("CIGaussianBlur",
-                                             parameters: [kCIInputRadiusKey: 18 * a])
-            img = blurred.applyingFilter("CIScreenBlendMode",
+            let blurred = img.clampedToExtent().applyingFilter("CIGaussianBlur",
+                                             parameters: [kCIInputRadiusKey: 18 * a * u])
+            img = fadeAlpha(blurred, a).applyingFilter("CIScreenBlendMode",
                                          parameters: [kCIInputBackgroundImageKey: img])
                 .cropped(to: canvas)
         case .glow:
-            let blurred = img.applyingFilter("CIGaussianBlur",
-                                             parameters: [kCIInputRadiusKey: 24 * a])
+            let blurred = img.clampedToExtent().applyingFilter("CIGaussianBlur",
+                                             parameters: [kCIInputRadiusKey: 24 * a * u])
                 .applyingFilter("CIColorControls",
-                                parameters: [kCIInputBrightnessKey: 0.15])
-            img = blurred.applyingFilter("CIScreenBlendMode",
+                                parameters: [kCIInputBrightnessKey: 0.15 * a])
+            img = fadeAlpha(blurred, a).applyingFilter("CIScreenBlendMode",
                                          parameters: [kCIInputBackgroundImageKey: img])
                 .cropped(to: canvas)
         case .shake:
-            let dx = sin(t * 47) * 14 * a, dy = cos(t * 39) * 10 * a
-            img = img.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+            let dx = sin(t * 47) * 14 * a * u, dy = cos(t * 39) * 10 * a * u
+            img = img.clampedToExtent()
+                .transformed(by: CGAffineTransform(translationX: dx, y: dy))
+                .cropped(to: canvas)
         case .zoomPunch:
             let decay = exp(-t * 6)
             let s = 1 + 0.45 * a * decay
@@ -161,31 +273,32 @@ final class CapRenderer {
                 .cropped(to: canvas)
             img = white.composited(over: img)
         case .glitch, .rgbSplit:
-            let shift = (clip.effect == .glitch ? (sin(t * 31) > 0.6 ? 18 : 6) : 10) * a
+            let shift = (clip.effect == .glitch ? (sin(t * 31) > 0.6 ? 18 : 6) : 10) * a * u
             img = rgbSplit(img, shift: shift, canvas: canvas)
         case .oldFilm, .grain:
-            if let noise = CIFilter(name: "CIRandomGenerator")?.outputImage?
-                .cropped(to: canvas) {
-                let gray = noise.applyingFilter("CIColorControls",
-                    parameters: [kCIInputSaturationKey: 0,
-                                 kCIInputBrightnessKey: -0.35,
-                                 kCIInputContrastKey: 0.6])
-                let amount = clip.effect == .oldFilm ? a * 0.35 : a * 0.25
-                let faded = gray.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(amount))])
-                img = faded.applyingFilter("CIOverlayBlendMode",
-                    parameters: [kCIInputBackgroundImageKey: img]).cropped(to: canvas)
-            }
+            img = grainOverlay(img,
+                               amount: clip.effect == .oldFilm ? a * 0.35 : a * 0.25)
             if clip.effect == .oldFilm {
-                img = grade(img, clip: { var c = clip; c.filter = .sepia; c.filterAmount = a; c.adjust = Adjust(); return c }())
+                img = grade(img, clip: { var c = clip; c.filter = .sepia; c.filterAmount = a; c.adjust = Adjust(); return c }(), unit: u)
             }
         case .lightLeak:
-            let leak = CIImage(color: CIColor(red: 1, green: 0.55, blue: 0.2,
-                                              alpha: CGFloat(0.35 * a * (0.6 + 0.4 * sin(t * 2)))))
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 180])
-                .cropped(to: canvas)
-            img = leak.applyingFilter("CIScreenBlendMode",
-                parameters: [kCIInputBackgroundImageKey: img]).cropped(to: canvas)
+            // Blurring a uniform infinite color image is still uniform:
+            // that was a pulsing full-frame wash, not a leak. Use a
+            // radial gradient anchored near the top-right corner.
+            let pulse = 0.55 * a * (0.6 + 0.4 * sin(t * 2))
+            if let leak = CIFilter(name: "CIGaussianGradient", parameters: [
+                kCIInputCenterKey: CIVector(x: canvas.width * 0.92,
+                                            y: canvas.height * 0.95),
+                "inputColor0": CIColor(red: 1, green: 0.55, blue: 0.2,
+                                       alpha: CGFloat(pulse)),
+                "inputColor1": CIColor(red: 1, green: 0.4, blue: 0.1,
+                                       alpha: 0),
+                kCIInputRadiusKey: max(canvas.width, canvas.height) * 0.75,
+            ])?.outputImage?.cropped(to: canvas) {
+                img = leak.applyingFilter("CIScreenBlendMode",
+                    parameters: [kCIInputBackgroundImageKey: img])
+                    .cropped(to: canvas)
+            }
         case .strobe:
             if Int(t * 12) % 2 == 0 {
                 let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1,
@@ -204,21 +317,22 @@ final class CapRenderer {
                                      kCIInputAngleKey: t * 0.3])
         case .fisheye, .bulge:
             apply("CIBumpDistortion", [kCIInputCenterKey: CIVector(x: canvas.midX, y: canvas.midY),
-                                       kCIInputRadiusKey: canvas.width * 0.55,
-                                       kCIInputScaleKey: (clip.effect == .fisheye ? 0.7 : 0.45) * a])
+                                       kCIInputRadiusKey: min(canvas.width, canvas.height)
+                                           * (clip.effect == .fisheye ? 0.48 : 0.72),
+                                       kCIInputScaleKey: (clip.effect == .fisheye ? 0.9 : 0.45) * a])
         case .twirl:
             apply("CITwirlDistortion", [kCIInputCenterKey: CIVector(x: canvas.midX, y: canvas.midY),
-                                        kCIInputRadiusKey: canvas.width * 0.6,
+                                        kCIInputRadiusKey: min(canvas.width, canvas.height) * 0.62,
                                         kCIInputAngleKey: 2.2 * a])
         case .mosaic:
-            apply("CIPixellate", [kCIInputScaleKey: 8 + a * 40,
+            apply("CIPixellate", [kCIInputScaleKey: (8 + a * 40) * u,
                                   kCIInputCenterKey: CIVector(x: canvas.midX, y: canvas.midY)])
         case .posterize:
             apply("CIColorPosterize", ["inputLevels": max(2, 12 - a * 9)])
         case .invert:
             apply("CIColorInvert", [:])
         case .vignette:
-            apply("CIVignette", [kCIInputIntensityKey: a * 1.6, kCIInputRadiusKey: canvas.width * 0.75])
+            img = vignette(img, a)
         case .letterbox:
             let bar = canvas.height * 0.11 * a
             let black = CIColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -228,14 +342,15 @@ final class CapRenderer {
                                                                   width: canvas.width, height: bar))
             img = top.composited(over: bottom.composited(over: img))
         case .chromaKey:
-            img = chromaKey(img, hue: clip.chromaHue, canvas: canvas)
+            img = chromaKey(img, hue: clip.chromaHue, amount: a, canvas: canvas)
         case .sharpen:
-            apply("CISharpenLuminance", [kCIInputSharpnessKey: a * 1.8])
+            apply("CISharpenLuminance", [kCIInputSharpnessKey: a * 1.8,
+                                         kCIInputRadiusKey: 1.69 * u])
         case .retouch:
-            let smooth = img.applyingFilter("CIGaussianBlur",
-                                            parameters: [kCIInputRadiusKey: 6 * a])
-            img = smooth.applyingFilter("CIColorControls", parameters: [
-                kCIInputBrightnessKey: 0.03 * a, kCIInputSaturationKey: 1.05])
+            let smooth = img.clampedToExtent().applyingFilter("CIGaussianBlur",
+                                            parameters: [kCIInputRadiusKey: 6 * a * u])
+            img = fadeAlpha(smooth.applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: 0.03 * a, kCIInputSaturationKey: 1 + 0.05 * a]), a)
                 .applyingFilter("CIScreenBlendMode",
                                 parameters: [kCIInputBackgroundImageKey: img])
                 .cropped(to: canvas)
@@ -247,27 +362,29 @@ final class CapRenderer {
                                 parameters: [kCIInputEVKey: 0.35 * a])
                 .cropped(to: canvas)
         case .personCutout:
-            img = personCutout(img, canvas: canvas)
+            img = personCutout(img, amount: a, canvas: canvas)
         }
-        if clip.adjust.vignette > 0 {
-            img = img.applyingFilter("CIVignette", parameters: [
-                kCIInputIntensityKey: clip.adjust.vignette * 1.6,
-                kCIInputRadiusKey: canvas.width * 0.75]).cropped(to: canvas)
-        }
-        if clip.adjust.grain > 0 {
-            var c = clip; c.effect = .grain; c.effectAmount = clip.adjust.grain
-            // Avoid recursion loop: grain handled inline above only via effect;
-            // here apply a light noise overlay directly.
-            if let noise = CIFilter(name: "CIRandomGenerator")?.outputImage?.cropped(to: canvas) {
-                let gray = noise.applyingFilter("CIColorControls",
-                    parameters: [kCIInputSaturationKey: 0, kCIInputBrightnessKey: -0.4])
-                    .applyingFilter("CIColorMatrix", parameters: [
-                        "inputAVector": CIVector(x: 0, y: 0, z: 0,
-                                                 w: CGFloat(clip.adjust.grain * 0.25))])
-                img = gray.applyingFilter("CIOverlayBlendMode",
-                    parameters: [kCIInputBackgroundImageKey: img]).cropped(to: canvas)
+        // Effects whose math is not identity at intensity 0 (invert,
+        // mirror, mosaic at scale 8, posterize at 12 levels, screen-
+        // blend glow/dreamy/retouch brightening even unblurred,
+        // chroma/person cutout ignoring the slider entirely): cross-
+        // fade with the original so Intensity 0 = untouched and the
+        // slider actually controls strength.
+        // Chroma/person are NOT crossfaded: fading the keyed image
+        // over the opaque original left a ghost of the green screen
+        // at the default 0.7. Their intensity scales the key/mask
+        // itself instead. Dreamy/glow/retouch fade their blurred
+        // layer, so they are identity at 0 without a crossfade.
+        let blended: Set<EffectKind> = [.invert, .mirror, .kaleidoscope,
+            .mosaic, .posterize]
+        if blended.contains(clip.effect), a < 1 {
+            if a <= 0.001 {
+                img = preEffect
+            } else {
+                let faded = img.applyingFilter("CIColorMatrix", parameters: [
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(a))])
+                img = faded.composited(over: preEffect).cropped(to: canvas)
             }
-            _ = c
         }
         return img.cropped(to: canvas)
     }
@@ -287,34 +404,77 @@ final class CapRenderer {
             parameters: [kCIInputBackgroundImageKey: rest]).cropped(to: canvas)
     }
 
-    func chromaKey(_ img: CIImage, hue: Double, canvas: CGRect) -> CIImage {
-        // Color-cube alpha key around the chosen hue (green screen default).
-        let size = 32
-        var cube = [Float](repeating: 0, count: size * size * size * 4)
-        let target = hue / 360
-        var offset = 0
-        for b in 0..<size {
-            for g in 0..<size {
-                for r in 0..<size {
-                    let rf = Double(r) / Double(size - 1)
-                    let gf = Double(g) / Double(size - 1)
-                    let bf = Double(b) / Double(size - 1)
-                    var hh: CGFloat = 0, ss: CGFloat = 0, vv: CGFloat = 0
-                    UIColor(red: rf, green: gf, blue: bf, alpha: 1)
-                        .getHue(&hh, saturation: &ss, brightness: &vv, alpha: nil)
-                    let h = Double(hh), s = Double(ss), v = Double(vv)
-                    var dh = abs(h - target); dh = min(dh, 1 - dh)
-                    let keyed = dh < 0.09 && s > 0.35 && v > 0.2
-                    cube[offset] = Float(rf); cube[offset + 1] = Float(gf)
-                    cube[offset + 2] = Float(bf)
-                    cube[offset + 3] = keyed ? 0 : 1
-                    offset += 4
+    func chromaKey(_ img: CIImage, hue: Double, amount: Double,
+                   canvas: CGRect) -> CIImage {
+        // Color-cube alpha key around the chosen hue (green screen
+        // default). The 32^3 cube was rebuilt with 32768 UIColor hue
+        // conversions on EVERY frame (preview + export); cache it per
+        // rounded degree. Soft alpha edge + despill instead of the
+        // old hard threshold that left a colored fringe.
+        // Quantize hue to 2-degree steps and amount to 0.05 so slider
+        // drags reuse cubes instead of rebuilding 32^3 each frame.
+        let hueStep = Int(((hue.truncatingRemainder(dividingBy: 360) + 360)
+            .truncatingRemainder(dividingBy: 360) / 2).rounded()) % 180
+        let amountStep = Int((min(max(amount, 0), 1) * 20).rounded())
+        let key = hueStep * 100 + amountStep
+        lock.lock()
+        var data = chromaCubes[key]
+        lock.unlock()
+        if data == nil {
+            let size = 32
+            var cube = [Float](repeating: 0, count: size * size * size * 4)
+            let target = Double(hueStep * 2) / 360
+            var offset = 0
+            func smooth(_ x: Double, _ lo: Double, _ hi: Double) -> Double {
+                let t = min(max((x - lo) / (hi - lo), 0), 1)
+                return t * t * (3 - 2 * t)
+            }
+            for b in 0..<size {
+                for g in 0..<size {
+                    for r in 0..<size {
+                        var rf = Double(r) / Double(size - 1)
+                        var gf = Double(g) / Double(size - 1)
+                        var bf = Double(b) / Double(size - 1)
+                        var hh: CGFloat = 0, ss: CGFloat = 0, vv: CGFloat = 0
+                        UIColor(red: rf, green: gf, blue: bf, alpha: 1)
+                            .getHue(&hh, saturation: &ss, brightness: &vv,
+                                    alpha: nil)
+                        var dh = abs(Double(hh) - target)
+                        dh = min(dh, 1 - dh)
+                        // 1 = fully keyed out, 0 = keep.
+                        let strength = Double(amountStep) / 20
+                            * (1 - smooth(dh, 0.04, 0.09))
+                            * smooth(Double(ss), 0.22, 0.42)
+                            * smooth(Double(vv), 0.08, 0.22)
+                        if strength > 0 {
+                            // Despill: pull the dominant channel toward
+                            // the runner-up so edges lose the key color.
+                            let sorted = [rf, gf, bf].sorted()
+                            let cap = sorted[2]
+                                - (sorted[2] - sorted[1]) * strength
+                            rf = min(rf, cap); gf = min(gf, cap)
+                            bf = min(bf, cap)
+                        }
+                        // Cube data must be PREMULTIPLIED: unscaled
+                        // RGB with partial alpha fringes bright
+                        // key-color at soft edges.
+                        let alpha = 1 - strength
+                        cube[offset] = Float(rf * alpha)
+                        cube[offset + 1] = Float(gf * alpha)
+                        cube[offset + 2] = Float(bf * alpha)
+                        cube[offset + 3] = Float(alpha)
+                        offset += 4
+                    }
                 }
             }
+            data = cube.withUnsafeBufferPointer { Data(buffer: $0) }
+            lock.lock()
+            if chromaCubes.count > 72 { chromaCubes.removeAll() }
+            chromaCubes[key] = data
+            lock.unlock()
         }
-        let data = cube.withUnsafeBufferPointer { Data(buffer: $0) }
         return img.applyingFilter("CIColorCubeWithColorSpace", parameters: [
-            "inputCubeDimension": size, "inputCubeData": data,
+            "inputCubeDimension": 32, "inputCubeData": data!,
             "inputColorSpace": CGColorSpaceCreateDeviceRGB(),
         ]).cropped(to: canvas)
     }
@@ -325,26 +485,52 @@ final class CapRenderer {
             .translatedBy(x: -center.x, y: -center.y))
     }
 
-    func fit(_ img: CIImage, into canvas: CGRect, project: CapProject) -> CIImage {
+    func blurredBackground(_ img: CIImage, canvas: CGRect) -> CIImage {
+        let extent = img.extent
+        guard extent.width > 0, extent.height > 0 else {
+            return CIImage(color: CIColor(red: 0, green: 0, blue: 0,
+                                          alpha: 1)).cropped(to: canvas)
+        }
+        let bgScale = max(canvas.width / extent.width,
+                          canvas.height / extent.height) * 1.2
+        return img.transformed(by: CGAffineTransform(scaleX: bgScale,
+                                                     y: bgScale))
+            .transformed(by: CGAffineTransform(
+                translationX: canvas.midX - extent.width * bgScale / 2
+                    - extent.minX * bgScale,
+                y: canvas.midY - extent.height * bgScale / 2
+                    - extent.minY * bgScale))
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [
+                kCIInputRadiusKey: 60 * min(canvas.width, canvas.height)
+                    / 1080])
+            .applyingFilter("CIColorControls",
+                            parameters: [kCIInputBrightnessKey: -0.08])
+            .cropped(to: canvas)
+    }
+
+    func fit(_ img: CIImage, into canvas: CGRect, project: CapProject,
+             includeBackground: Bool = true) -> CIImage {
         let extent = img.extent
         guard extent.width > 0, extent.height > 0 else {
             return CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
         }
         // Background: blurred fill or solid color.
-        var background: CIImage
-        if project.backgroundBlur {
-            let bgScale = max(canvas.width / extent.width, canvas.height / extent.height) * 1.2
-            background = img.transformed(by: CGAffineTransform(scaleX: bgScale, y: bgScale))
-                .transformed(by: CGAffineTransform(
-                    translationX: canvas.midX - extent.width * bgScale / 2 - extent.minX * bgScale,
-                    y: canvas.midY - extent.height * bgScale / 2 - extent.minY * bgScale))
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 60])
-                .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.08])
+        let background = project.backgroundBlur
+            ? blurredBackground(img, canvas: canvas)
+            : CIImage(color: Self.ciColor(project.backgroundHex))
                 .cropped(to: canvas)
-        } else {
-            background = CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
-        }
         let fgScale = max(canvas.width / extent.width, canvas.height / extent.height)
+        if !includeBackground {
+            // PiP overlay: no blurred/solid backing baked in, so the
+            // area around the (scaled/positioned) clip stays
+            // transparent instead of showing a shrunken full canvas.
+            return img.transformed(by: CGAffineTransform(scaleX: fgScale, y: fgScale))
+                .transformed(by: CGAffineTransform(
+                    translationX: canvas.midX - extent.width * fgScale / 2 - extent.minX * fgScale,
+                    y: canvas.midY - extent.height * fgScale / 2 - extent.minY * fgScale))
+                .cropped(to: canvas)
+        }
         // Fill canvas (crop) like a phone editor; scale slider zooms further.
         let fg = img.transformed(by: CGAffineTransform(scaleX: fgScale, y: fgScale))
             .transformed(by: CGAffineTransform(
@@ -355,7 +541,21 @@ final class CapRenderer {
 
     func masked(_ img: CIImage, clip: Clip, canvas: CGRect) -> CIImage {
         guard clip.maskShape != "none" else { return img }
-        let renderer = UIGraphicsImageRenderer(size: canvas.size)
+        // Mask was re-rasterized full-canvas every frame; cache by
+        // shape/feather/size.
+        let feather = min(max(clip.maskFeather, 0), 1)
+        let cacheKey = "\(clip.maskShape)|\(Int(feather * 20))|"
+            + "\(Int(canvas.width))x\(Int(canvas.height))"
+        lock.lock(); let cachedMask = maskCache[cacheKey]; lock.unlock()
+        if let cachedMask {
+            let clear = CIImage(color: CIColor(red: 0, green: 0, blue: 0,
+                                               alpha: 0)).cropped(to: canvas)
+            return img.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: clear,
+                kCIInputMaskImageKey: cachedMask,
+            ]).cropped(to: canvas)
+        }
+        let renderer = Self.pixelRenderer(size: canvas.size)
         let maskUI = renderer.image { ctx in
             UIColor.black.setFill()
             ctx.fill(canvas)
@@ -370,7 +570,7 @@ final class CapRenderer {
             default:
                 UIBezierPath(roundedRect: canvas.insetBy(dx: canvas.width * 0.1,
                                                          dy: canvas.height * 0.1),
-                             cornerRadius: 60).fill()
+                             cornerRadius: 60 * min(canvas.width, canvas.height) / 1080).fill()
             }
         }
         guard let maskCG = maskUI.cgImage else { return img }
@@ -378,10 +578,19 @@ final class CapRenderer {
         // UIKit origin is top-left; flip to CI bottom-left.
         mask = mask.transformed(by: CGAffineTransform(scaleX: 1, y: -1)
             .translatedBy(x: 0, y: -canvas.height))
-        if clip.maskFeather > 0 {
-            mask = mask.applyingFilter("CIGaussianBlur",
-                                       parameters: [kCIInputRadiusKey: clip.maskFeather * 40])
+        if feather > 0 {
+            // Clamp first: the white shape touches frame edges for
+            // split/rect, and blur against outside-black faded the
+            // mask at the borders.
+            mask = mask.clampedToExtent().applyingFilter("CIGaussianBlur",
+                parameters: [kCIInputRadiusKey: feather * 40
+                    * Double(min(canvas.width, canvas.height)) / 1080])
+                .cropped(to: canvas)
         }
+        lock.lock()
+        if maskCache.count > 24 { maskCache.removeAll() }
+        maskCache[cacheKey] = mask
+        lock.unlock()
         let clear = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0)).cropped(to: canvas)
         return img.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: clear, kCIInputMaskImageKey: mask,
@@ -389,12 +598,21 @@ final class CapRenderer {
     }
 
     func clipFrame(_ clip: Clip, local t: Double, project: CapProject,
-                   canvas: CGRect, mediaURL: (String) -> URL) -> CIImage {
+                   canvas: CGRect, isOverlay: Bool = false,
+                   mediaURL: (String) -> URL) -> CIImage {
         guard let raw = clipImage(clip, atLocal: t, mediaURL: mediaURL) else {
-            return CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
+            // Missing media: main track shows the background color; an
+            // overlay must stay transparent, not cover the frame.
+            return isOverlay
+                ? CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0))
+                    .cropped(to: canvas)
+                : CIImage(color: Self.ciColor(project.backgroundHex))
+                    .cropped(to: canvas)
         }
-        var img = fit(raw, into: canvas, project: project)
-        img = grade(img, clip: clip)
+        var img = fit(raw, into: canvas, project: project,
+                      includeBackground: !isOverlay)
+        img = grade(img, clip: clip,
+                    unit: Double(min(canvas.width, canvas.height)) / 1080)
         img = effect(img, clip: clip, local: t, canvas: canvas)
         img = masked(img, clip: clip, canvas: canvas)
 
@@ -443,10 +661,18 @@ final class CapRenderer {
             img = img.applyingFilter("CIColorMatrix", parameters: [
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, opacity)))])
         }
-        if clip.startTime > 0 || scaleFactor < 0.99 {
-            return img.cropped(to: canvas)
-        }
-        let bg = CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
+        // Was: `startTime > 0 || scale < 0.99` guessed overlay-ness.
+        // A PiP starting at 0 scaled to full size got an opaque
+        // background baked in and covered the main clip; a main clip
+        // with mask/chroma/shake/scale showed transparent (black)
+        // edges instead of the project background.
+        if isOverlay { return img.cropped(to: canvas) }
+        // Holes from mask/chroma/transform/opacity show the same
+        // blurred fill as the rest of the frame, not flat black.
+        let bg = project.backgroundBlur
+            ? blurredBackground(raw, canvas: canvas)
+            : CIImage(color: Self.ciColor(project.backgroundHex))
+                .cropped(to: canvas)
         return img.composited(over: bg).cropped(to: canvas)
     }
 
@@ -486,7 +712,7 @@ final class CapRenderer {
                                around: CGPoint(x: canvas.midX, y: canvas.midY))
             return fade(b, e).composited(over: zoomed).cropped(to: canvas)
         case .blur, .whip:
-            let radius = sin(p * .pi) * (kind == .whip ? 60 : 35)
+            let radius = sin(p * .pi) * (kind == .whip ? 60 : 35) * Double(min(canvas.width, canvas.height)) / 1080
             let blurredA = a.applyingFilter("CIGaussianBlur",
                                             parameters: [kCIInputRadiusKey: radius])
             let blurredB = b.applyingFilter("CIGaussianBlur",
@@ -501,7 +727,7 @@ final class CapRenderer {
                                                  alpha: CGFloat(alpha))).cropped(to: canvas)
             return overlay.composited(over: base).cropped(to: canvas)
         case .glitch, .rgbSplit:
-            let shift = sin(p * .pi) * 26
+            let shift = sin(p * .pi) * 26 * Double(min(canvas.width, canvas.height)) / 1080
             let split = rgbSplit(b, shift: shift, canvas: canvas)
             return fade(split, e).composited(over: a).cropped(to: canvas)
         case .spin:
@@ -515,7 +741,7 @@ final class CapRenderer {
             let moved = b.transformed(by: CGAffineTransform(translationX: 0, y: dy))
             return fade(moved, e).composited(over: a).cropped(to: canvas)
         case .shake:
-            let dx = sin(p * 60) * 18 * sin(p * .pi)
+            let dx = sin(p * 60) * 18 * sin(p * .pi) * Double(min(canvas.width, canvas.height)) / 1080
             let moved = b.transformed(by: CGAffineTransform(translationX: dx, y: 0))
             return fade(moved, e).composited(over: a).cropped(to: canvas)
         }
@@ -559,7 +785,7 @@ final class CapRenderer {
 
         let size = canvas.size
         let unit = size.width / 1080
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let renderer = Self.pixelRenderer(size: size)
         let ui = renderer.image { ctx in
             let cg = ctx.cgContext
             let center = CGPoint(x: (kf.x + dx) * size.width,
@@ -730,7 +956,8 @@ final class CapRenderer {
             let local = t - overlayClip.startTime
             if local >= 0, local < overlayClip.duration {
                 let pip = clipFrame(overlayClip, local: local, project: project,
-                                    canvas: canvas, mediaURL: mediaURL)
+                                    canvas: canvas, isOverlay: true,
+                                    mediaURL: mediaURL)
                 img = pip.composited(over: img).cropped(to: canvas)
             }
         }
@@ -745,19 +972,41 @@ final class CapRenderer {
 }
 
 extension CapRenderer {
-    func personCutout(_ img: CIImage, canvas: CGRect) -> CIImage {
-        guard let cg = context.createCGImage(img, from: canvas) else { return img }
-        let request = VNGeneratePersonSegmentationRequest()
-        request.qualityLevel = .balanced
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+    func personCutout(_ img: CIImage, amount: Double,
+                      canvas: CGRect) -> CIImage {
+        guard amount > 0.001,
+              let cg = context.createCGImage(img, from: canvas) else {
+            return img
+        }
+        // Reuse one request (fresh per frame lost Vision's inter-frame
+        // smoothing and flickered); lock because preview and export
+        // can render concurrently.
+        personLock.lock()
+        defer { personLock.unlock() }
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-        guard (try? handler.perform([request])) != nil,
-              let maskBuffer = request.results?.first?.pixelBuffer else { return img }
+        guard (try? handler.perform([personRequest])) != nil,
+              let maskBuffer = personRequest.results?.first?.pixelBuffer
+        else { return img }
         var mask = CIImage(cvPixelBuffer: maskBuffer)
         mask = mask.transformed(by: CGAffineTransform(
             scaleX: canvas.width / mask.extent.width,
             y: canvas.height / mask.extent.height))
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2])
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur",
+                            parameters: [kCIInputRadiusKey: 2 * min(canvas.width, canvas.height) / 1080])
+            .cropped(to: canvas)
+        if amount < 1 {
+            // Blend mask toward white (= keep everything) so intensity
+            // 0 is identity without ghosting the background back in.
+            mask = mask.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(amount), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(amount), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(amount), w: 0),
+                "inputBiasVector": CIVector(x: CGFloat(1 - amount),
+                                            y: CGFloat(1 - amount),
+                                            z: CGFloat(1 - amount), w: 0),
+            ]).cropped(to: canvas)
+        }
         let clear = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0))
             .cropped(to: canvas)
         return img.applyingFilter("CIBlendWithMask", parameters: [

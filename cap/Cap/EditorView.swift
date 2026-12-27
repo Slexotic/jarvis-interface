@@ -524,9 +524,16 @@ struct EditorView: View {
         player.play()
         audioPlayer = player
         playTimer?.invalidate()
+        // Advance by wall-clock delta: a fixed 1/30 per tick played
+        // in slow motion whenever rendering a frame took longer,
+        // drifting effect phase from audio/export timing.
+        var lastTick = Date()
         playTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+            let now = Date()
+            let delta = now.timeIntervalSince(lastTick)
+            lastTick = now
             Task { @MainActor in
-                store.playhead += 1.0 / 30
+                store.playhead += min(delta, 0.25)
                 if store.playhead >= store.project.duration {
                     pause(); store.playhead = store.project.duration
                 }
