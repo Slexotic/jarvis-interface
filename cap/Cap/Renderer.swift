@@ -281,9 +281,10 @@ final class CapRenderer {
                     let rf = Double(r) / Double(size - 1)
                     let gf = Double(g) / Double(size - 1)
                     let bf = Double(b) / Double(size - 1)
-                    var h = 0.0, s = 0.0, v = 0.0
+                    var hh: CGFloat = 0, ss: CGFloat = 0, vv: CGFloat = 0
                     UIColor(red: rf, green: gf, blue: bf, alpha: 1)
-                        .getHue(&h, saturation: &s, brightness: &v, alpha: nil)
+                        .getHue(&hh, saturation: &ss, brightness: &vv, alpha: nil)
+                    let h = Double(hh), s = Double(ss), v = Double(vv)
                     var dh = abs(h - target); dh = min(dh, 1 - dh)
                     let keyed = dh < 0.09 && s > 0.35 && v > 0.2
                     cube[offset] = Float(rf); cube[offset + 1] = Float(gf)

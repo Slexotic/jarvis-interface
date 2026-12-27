@@ -101,7 +101,6 @@ struct CapSlider: View {
     }
 }
 
-func needClip(_ store: CapStore) -> Bool { store.selectedClip == nil }
 struct SelectClipNote: View {
     var body: some View {
         VStack(spacing: 8) {
@@ -1294,11 +1293,22 @@ struct ProjectSheet: View {
                 }
             }
             Text("Templates").font(.headline)
-            ChipGrid(items: ["Beat Cut", "Glow Edit", "Caption Style",
-                             "Velocity", "Cinematic"],
-                     title: { $0 }, icon: { _ in "square.grid.2x2" },
-                     selected: { _ in false }) { name in
-                applyTemplate(name)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
+                ForEach(["Beat Cut", "Glow Edit", "Caption Style",
+                         "Velocity", "Cinematic"], id: \.self) { name in
+                    Button { applyTemplate(name) } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "square.grid.2x2").font(.system(size: 20))
+                            Text(name).font(.caption2).multilineTextAlignment(.center)
+                            Text("FREE").font(.system(size: 8, weight: .bold))
+                                .foregroundColor(CapTheme.accent)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(CapTheme.panelLight)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .foregroundColor(.white)
+                    }
+                }
             }
             Text("\(store.project.clips.count) clips · \(store.project.overlays.count) overlays · \(String(format: "%.1f", store.project.duration))s")
                 .font(.caption).foregroundColor(CapTheme.textDim)

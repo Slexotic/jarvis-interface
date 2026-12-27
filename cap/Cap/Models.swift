@@ -294,7 +294,7 @@ struct CapProject: Codable, Equatable {
 
 // MARK: - Catalogs (all free)
 
-struct TextStylePreset: Identifiable {
+struct TextStylePreset: Identifiable, Hashable {
     var id: String { name }
     var name: String
     var fontName: String
