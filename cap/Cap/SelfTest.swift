@@ -340,7 +340,7 @@ enum SelfTest {
             fadeProject.clips[0].animationIn = .fade
             fadeProject.clips[0].animationDuration = 1
             let fadeMid = pixel(CapRenderer.shared.frame(
-                project: fadeProject, at: 0.5, scale: 0.25,
+                project: fadeProject, at: 0.25, scale: 0.25,
                 mediaURL: mediaURL), 0.5, 0.5)
             let fadeDone = pixel(CapRenderer.shared.frame(
                 project: fadeProject, at: 1.5, scale: 0.25,

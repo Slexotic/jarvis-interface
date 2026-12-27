@@ -178,6 +178,20 @@ final class CapRenderer {
         return img
     }
 
+
+    /// Scale opacity correctly for premultiplied CI images: RGB and
+    /// alpha together. Scaling alpha alone left RGB at full strength,
+    /// so fades/opacity rendered nearly opaque (selftest caught it:
+    /// a half-faded red clip measured r=0.94, not ~0.5).
+    func scaledAlpha(_ image: CIImage, _ alpha: Double) -> CIImage {
+        let a = CGFloat(min(max(alpha, 0), 1))
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: a, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: a, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: a, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: a)])
+    }
+
     func effect(_ image: CIImage, clip: Clip, local t: Double, canvas: CGRect) -> CIImage {
         var img = image
         let a = min(max(clip.effectAmount, 0), 1)
@@ -186,9 +200,7 @@ final class CapRenderer {
         // in preview than in the export. Scale by canvas width.
         let u = Double(min(canvas.width, canvas.height)) / 1080
         func fadeAlpha(_ image: CIImage, _ alpha: Double) -> CIImage {
-            image.applyingFilter("CIColorMatrix", parameters: [
-                "inputAVector": CIVector(x: 0, y: 0, z: 0,
-                                         w: CGFloat(alpha))])
+            scaledAlpha(image, alpha)
         }
         func grainOverlay(_ image: CIImage, amount: Double) -> CIImage {
             // CIRandomGenerator is idempotent: unshifted, the same
@@ -381,8 +393,7 @@ final class CapRenderer {
             if a <= 0.001 {
                 img = preEffect
             } else {
-                let faded = img.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(a))])
+                let faded = scaledAlpha(img, a)
                 img = faded.composited(over: preEffect).cropped(to: canvas)
             }
         }
@@ -674,8 +685,7 @@ final class CapRenderer {
             img = img.transformed(by: CGAffineTransform(translationX: dx, y: dy))
         }
         if opacity < 1 {
-            img = img.applyingFilter("CIColorMatrix", parameters: [
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, opacity)))])
+            img = scaledAlpha(img, opacity)
         }
         // Was: `startTime > 0 || scale < 0.99` guessed overlay-ness.
         // A PiP starting at 0 scaled to full size got an opaque
@@ -702,8 +712,7 @@ final class CapRenderer {
                          progress p: Double, canvas: CGRect) -> CIImage {
         let e = p * p * (3 - 2 * p)
         func fade(_ img: CIImage, _ alpha: Double) -> CIImage {
-            img.applyingFilter("CIColorMatrix", parameters: [
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(min(max(alpha, 0), 1)))])
+            scaledAlpha(img, alpha)
         }
         switch kind {
         case .none: return b
