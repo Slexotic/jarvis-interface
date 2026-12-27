@@ -27,6 +27,14 @@ enum SelfTest {
         project.clips = [clip, clip]
         check("project duration", abs(project.duration - 6) < 0.001)
         check("clip index", project.clipIndex(at: 4)?.index == 1)
+        // Transition overlap math (audio/export timing depends on it).
+        var overlapProject = CapProject()
+        var oc1 = Clip(fileName: "a.mp4", name: "a", isImage: false, sourceDuration: 4)
+        oc1.transition = .fade; oc1.transitionDuration = 1
+        overlapProject.clips = [oc1,
+            Clip(fileName: "b.mp4", name: "b", isImage: false, sourceDuration: 4)]
+        check("transition overlap", abs(overlapProject.duration - 7) < 0.001
+              && abs(overlapProject.clipStart(1) - 3) < 0.001)
         // Keyframe interpolation.
         let kfs = [Keyframe(time: 0, x: 0, y: 0, scale: 1, rotation: 0, opacity: 0),
                    Keyframe(time: 2, x: 1, y: 1, scale: 2, rotation: 90, opacity: 1)]

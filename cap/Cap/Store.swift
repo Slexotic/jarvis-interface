@@ -161,6 +161,23 @@ final class CapStore: ObservableObject {
         pushUndo()
         let cutSource = clip.sourceTime(atLocal: local)
         var a = clip; var b = clip; b.id = UUID()
+        if clip.freeze {
+            // Freeze duration is its source span; split the span so the
+            // two frozen halves keep the original total duration.
+            a.trimEnd = a.trimStart + local
+            b.trimEnd = b.trimStart + (clip.duration - local)
+            a.keyframes = clip.keyframes.filter { $0.time <= local }
+            b.keyframes = clip.keyframes.filter { $0.time > local }.map {
+                var k = $0; k.time -= local; return k
+            }
+            a.animationOut = .none; b.animationIn = .none
+            a.transition = .none
+            project.clips[idx] = a
+            project.clips.insert(b, at: idx + 1)
+            selectedClipID = b.id
+            save(); status = "Split"
+            return
+        }
         if clip.reverse {
             a.trimStart = cutSource; a.trimEnd = clip.trimEnd ?? clip.sourceDuration
             b.trimStart = clip.trimStart; b.trimEnd = cutSource
@@ -181,11 +198,16 @@ final class CapStore: ObservableObject {
         save(); status = "Split"
     }
     func duplicateSelected() {
-        guard let clip = selectedClip,
-              let idx = project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+        guard let clip = selectedClip else { return }
         pushUndo()
         var copy = clip; copy.id = UUID(); copy.name += " copy"
-        project.clips.insert(copy, at: idx + 1)
+        if let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            project.clips.insert(copy, at: idx + 1)
+        } else if project.overlayClips.contains(where: { $0.id == clip.id }) {
+            copy.startTime = min(clip.startTime + clip.duration,
+                                 max(0, project.duration - 0.5))
+            project.overlayClips.append(copy)
+        } else { return }
         selectedClipID = copy.id; save(); status = "Duplicated"
     }
     func deleteSelected() {
@@ -280,6 +302,15 @@ final class CapStore: ObservableObject {
                 Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
                          rotation: cur.rotation, opacity: cur.opacity))
             status = "Keyframe added — move playhead, add another, adjust values"
+        } else if let clip = selectedClip,
+                  let idx = project.overlayClips.firstIndex(where: { $0.id == clip.id }) {
+            let local = min(max(playhead - clip.startTime, 0), clip.duration)
+            let cur = interpolateKeyframes(clip.keyframes, at: local,
+                fallback: (clip.posX, clip.posY, clip.scale, clip.rotation, clip.opacity))
+            project.overlayClips[idx].keyframes.append(
+                Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
+                         rotation: cur.rotation, opacity: cur.opacity))
+            status = "Keyframe added — move playhead, add another, adjust values"
         } else if let o = selectedOverlay,
                   let idx = project.overlays.firstIndex(where: { $0.id == o.id }) {
             let local = min(max(playhead - o.start, 0), o.duration)
@@ -319,8 +350,14 @@ final class CapStore: ObservableObject {
         guard let music = project.music else { status = "Add music first"; return }
         let url = mediaURL(music.fileName)
         Task.detached(priority: .userInitiated) {
-            let beats = BeatDetector.detect(url: url, maxTime: 600)
+            let sourceBeats = BeatDetector.detect(url: url, maxTime: 600)
             await MainActor.run {
+                // Detector times are music-source seconds; map them onto
+                // the project timeline (music start/trim/speed applied).
+                let speed = max(0.1, music.speed)
+                let beats = sourceBeats
+                    .map { music.start + ($0 - music.trimStart) / speed }
+                    .filter { $0 >= 0 && $0 <= self.project.duration }
                 if beats.isEmpty { self.status = "No beats detected" }
                 else {
                     self.pushUndo(); self.project.beats = beats; self.save()

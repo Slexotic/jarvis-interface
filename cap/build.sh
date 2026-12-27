@@ -86,7 +86,7 @@ echo "::notice::Built Cap-unsigned.ipa"
   test -s /tmp/cap-sim.png || exit 1
   CONTAINER=$(xcrun simctl get_app_container "$UDID" com.exotic.cap data) || exit 1
   rm -f "$CONTAINER/Documents/selftest.log" /tmp/cap-selftest.log || exit 1
-  xcrun simctl launch "$UDID" com.exotic.cap -capSelfTest || exit 1
+  xcrun simctl launch --terminate-running-process "$UDID" com.exotic.cap -capSelfTest || exit 1
   for _ in $(seq 1 90); do
     if [ -f "$CONTAINER/Documents/selftest.log" ] \
        && grep -qE 'ALL SELFTESTS PASSED|SELFTEST\(S\) FAILED' \
@@ -104,8 +104,8 @@ echo "::notice::Built Cap-unsigned.ipa"
   echo "== simulator launch test PASSED =="
 } > /tmp/cap-sim.log 2>&1 || {
   tail -40 /tmp/cap-sim.log
-  echo "::error::SIMULATOR TEST FAILED tail: $(tail -c 1100 /tmp/cap-sim.log | tr '\n' ' ' | tr -d '%')"
-  echo "::error::cap-sim-selftest: $(cat /tmp/cap-selftest.log 2>/dev/null | tr '\n' ' ' | cut -c1-900)"
+  echo "::error::SIMULATOR TEST FAILED: $(grep -E 'FAIL|No such|error:' /tmp/cap-sim.log | tail -3 | tr '\n' ' ' | tr -d '%' | cut -c1-600)"
+  echo "::error::cap-sim-selftest: $(cat /tmp/cap-selftest.log 2>/dev/null | tr '\n' ' ' | cut -c1-600)"
   exit 1
 }
 tail -20 /tmp/cap-sim.log

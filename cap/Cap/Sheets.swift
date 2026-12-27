@@ -140,6 +140,14 @@ struct EditSheet: View {
                         get: { clip.volume },
                         set: { v in store.updateClip { $0.volume = v; $0.muted = v == 0 } }),
                         range: 0...1.5)
+                    CapSlider(title: "Audio fade in", value: Binding(
+                        get: { clip.audioFadeIn },
+                        set: { v in store.updateClip { $0.audioFadeIn = v } }),
+                        range: 0...3, format: "%.1fs")
+                    CapSlider(title: "Audio fade out", value: Binding(
+                        get: { clip.audioFadeOut },
+                        set: { v in store.updateClip { $0.audioFadeOut = v } }),
+                        range: 0...3, format: "%.1fs")
                     CapSlider(title: "Scale", value: Binding(
                         get: { clip.scale },
                         set: { v in store.updateClip { $0.scale = v } }), range: 0.3...3)

@@ -508,10 +508,14 @@ struct EditorView: View {
         if store.playhead >= store.project.duration - 0.05 { store.playhead = 0 }
         isPlaying = true
         // Audio preview from the shared audio composition.
-        let composition = CapExporter.audioComposition(project: store.project) {
+        let built = CapExporter.audioBuild(project: store.project) {
             store.mediaURL($0)
         }
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: composition))
+        let item = AVPlayerItem(asset: built.composition)
+        item.audioMix = CapExporter.audioMix(
+            tracks: built.composition.tracks(withMediaType: .audio),
+            segments: built.segments)
+        let player = AVPlayer(playerItem: item)
         player.seek(to: CMTime(seconds: store.playhead, preferredTimescale: 600))
         player.play()
         audioPlayer = player
