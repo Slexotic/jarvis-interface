@@ -895,8 +895,34 @@ final class CapRenderer {
                                                           dy: -10 * unit),
                             cornerRadius: 16 * unit).fill()
                     }
-                    (text as NSString).draw(in: drawRect,
-                                            withAttributes: attrs(fontSize: fontSize))
+                    if o.karaoke {
+                        // Same font/wrap/layout as normal text: draw
+                        // the attributed string with only the spoken
+                        // word recolored + underlined, so preview and
+                        // export highlight identically. Word timing is
+                        // proportional to word length over the caption.
+                        let attributed = NSMutableAttributedString(
+                            string: text, attributes: attrs(fontSize: fontSize))
+                        let words = karaokeWords(in: text)
+                        if let index = karaokeWordIndex(
+                            elapsed: local, duration: o.duration,
+                            words: words.map { $0.word }) {
+                            let upper = o.colorHex.uppercased()
+                            let highlight = Self.color(
+                                upper == "#FFEB3B" || upper == "#FFD54F"
+                                    ? "#00E5FF" : "#FFEB3B")
+                            attributed.addAttributes([
+                                .foregroundColor: highlight,
+                                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                .underlineColor: highlight,
+                            ], range: words[index].range)
+                        }
+                        attributed.draw(in: drawRect)
+                    } else {
+                        (text as NSString).draw(
+                            in: drawRect,
+                            withAttributes: attrs(fontSize: fontSize))
+                    }
                 }
             }
         }

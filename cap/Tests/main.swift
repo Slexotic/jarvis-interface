@@ -132,5 +132,112 @@ check("snap targets include beats+edges",
       snapProject.snapTargets.contains(1.5)
       && snapProject.snapTargets.contains(0)
       && snapProject.snapTargets.contains(4))
+
+// SRT/WebVTT caption import: BOM, CRLF, cue numbers, tags, cue
+// settings, multi-line text, out-of-order, overlap clamp, invalid
+// and zero-duration cues dropped.
+let srtSample = "\u{FEFF}2\r\n00:00:04,000 --> 00:00:06,500 X1:10 X2:600\r\n"
+    + "<i>Second</i> line\r\ncontinues here\r\n\r\n"
+    + "1\r\n00:00:01,000 --> 00:00:04,500\r\n"
+    + "<font color=\"#ffffff\">First</font> &amp; foremost\r\n\r\n"
+    + "3\r\n00:00:07,000 --> 00:00:07,000\r\nZero duration dropped\r\n\r\n"
+    + "4\r\nnot-a-time --> 00:00:09,000\r\nBad dropped\r\n"
+let srtParsed = parseCaptions(srtSample)
+check("srt parse count", srtParsed.count == 2)
+check("srt sorted + overlap clamped",
+      srtParsed.count == 2 && srtParsed[0].start == 1
+      && srtParsed[0].end == 4 && srtParsed[1].start == 4
+      && abs(srtParsed[1].end - 6.5) < 0.001)
+check("srt tags/entities stripped",
+      srtParsed.first?.text == "First & foremost")
+check("srt multiline joined",
+      srtParsed.count == 2 && srtParsed[1].text == "Second line continues here")
+// WebVTT: header + metadata, NOTE/STYLE blocks, cue identifier,
+// cue settings, voice/bold tags, MM:SS.mmm and HH:MM:SS.mmm.
+let vttSample = """
+WEBVTT - Title
+Kind: captions
+
+NOTE
+This note mentions 00:00:99.000 --> nope
+and must be skipped
+
+STYLE
+::cue { color: lime }
+
+intro-cue
+00:01.500 --> 00:03.000 align:center position:50%
+<v Speaker>Hello</v> <b>world</b>
+
+01:02:03.250 --> 01:02:05.000
+Later cue
+"""
+let vttParsed = parseCaptions(vttSample)
+check("vtt parse count", vttParsed.count == 2)
+check("vtt first cue", vttParsed.count == 2
+      && abs(vttParsed[0].start - 1.5) < 0.001 && vttParsed[0].end == 3
+      && vttParsed[0].text == "Hello world")
+check("vtt hours cue", vttParsed.count == 2
+      && abs(vttParsed[1].start - 3723.25) < 0.001
+      && vttParsed[1].text == "Later cue")
+// Timestamp variants + invalid values.
+check("timestamp mm:ss.frac", parseCaptionTimestamp("01:02.5") == 62.5)
+check("timestamp hh:mm:ss,mmm",
+      abs((parseCaptionTimestamp("1:02:03,004") ?? -1) - 3723.004) < 0.001)
+check("timestamp invalid",
+      parseCaptionTimestamp("00:00:60,000") == nil
+      && parseCaptionTimestamp("-00:00:01,000") == nil
+      && parseCaptionTimestamp("abc") == nil
+      && parseCaptionTimestamp("00:00:01,") == nil)
+// Format + round trip, including millisecond rounding edges
+// (59.9996s must become 00:01:00,000, never a 60s/1000ms field).
+let exportLines: [CaptionLine] = [(0, 1.5, "Hello world"),
+                                  (59.9996, 61, "Edge"),
+                                  (3661.5, 3663.25, "Hour")]
+let srtOut = formatSRT(exportLines)
+check("srt format", srtOut.contains("1\n00:00:00,000 --> 00:00:01,500\nHello world")
+      && srtOut.contains("00:01:00,000 --> 00:01:01,000")
+      && srtOut.contains("01:01:01,500 --> 01:01:03,250"))
+let vttOut = formatVTT(exportLines)
+check("vtt format", vttOut.hasPrefix("WEBVTT\n")
+      && vttOut.contains("00:00:00.000 --> 00:00:01.500")
+      && vttOut.contains("01:01:01.500 --> 01:01:03.250"))
+let srtBack = parseCaptions(srtOut)
+let vttBack = parseCaptions(vttOut)
+check("srt roundtrip", srtBack.count == 3 && srtBack[0].text == "Hello world"
+      && srtBack[1].start == 60 && abs(srtBack[2].start - 3661.5) < 0.001)
+check("vtt roundtrip", vttBack.count == 3 && vttBack[1].start == 60
+      && vttBack[2].text == "Hour")
+check("caption export empty", formatSRT([]) == "" && formatVTT([]) == "WEBVTT\n"
+      && parseCaptions("").isEmpty && parseCaptions("WEBVTT\n").isEmpty)
+check("caption export overlap clamped",
+      formatSRT([(0, 5, "a"), (3, 4, "b")])
+          .contains("00:00:00,000 --> 00:00:03,000"))
+// Karaoke word timing: share proportional to word length.
+check("karaoke index", karaokeWordIndex(elapsed: 0, duration: 5, words: ["a", "bbbb"]) == 0
+      && karaokeWordIndex(elapsed: 0.9, duration: 5, words: ["a", "bbbb"]) == 0
+      && karaokeWordIndex(elapsed: 1.0, duration: 5, words: ["a", "bbbb"]) == 1
+      && karaokeWordIndex(elapsed: 4.9, duration: 5, words: ["a", "bbbb"]) == 1)
+check("karaoke index clamps",
+      karaokeWordIndex(elapsed: -1, duration: 5, words: ["a", "bbbb"]) == 0
+      && karaokeWordIndex(elapsed: 99, duration: 5, words: ["a", "bbbb"]) == 1
+      && karaokeWordIndex(elapsed: 1, duration: 5, words: ["only"]) == 0
+      && karaokeWordIndex(elapsed: 1, duration: 5, words: []) == nil
+      && karaokeWordIndex(elapsed: 1, duration: 0, words: ["a"]) == nil)
+let karaokeSplit = karaokeWords(in: "hi  there\nyou")
+check("karaoke word ranges", karaokeSplit.map { $0.word } == ["hi", "there", "you"]
+      && karaokeSplit.count == 3 && karaokeSplit[1].range.location == 4
+      && karaokeSplit[1].range.length == 5)
+// Legacy overlay without the karaoke field decodes with it off;
+// a karaoke caption round-trips with it on.
+let legacyOverlay = try? JSONDecoder().decode(
+    Overlay.self, from: Data(#"{"kind":"caption","text":"hi"}"#.utf8))
+check("legacy overlay karaoke off", legacyOverlay?.karaoke == false)
+var karaokeOverlay = Overlay(kind: .caption, text: "hi there")
+karaokeOverlay.karaoke = true
+let karaokeBack = (try? JSONEncoder().encode(karaokeOverlay)).flatMap {
+    try? JSONDecoder().decode(Overlay.self, from: $0)
+}
+check("karaoke overlay roundtrip", karaokeBack?.karaoke == true)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

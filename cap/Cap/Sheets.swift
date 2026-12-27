@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import Speech
+import UniformTypeIdentifiers
 
 struct ToolSheet: View {
     @EnvironmentObject var store: CapStore
@@ -567,6 +568,10 @@ struct TextSheet: View {
     @State private var ttsText = ""
     @State private var ttsRate = 0.5
     @State private var ttsPitch = 1.0
+    /// Persisted TTS voice (AVSpeechSynthesisVoice identifier;
+    /// empty = default en-US voice).
+    @AppStorage("capTTSVoiceID") private var ttsVoiceID = ""
+    @State private var ttsVoices: [AVSpeechSynthesisVoice] = []
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Button { store.addText() } label: {
@@ -591,6 +596,30 @@ struct TextSheet: View {
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
             CapSlider(title: "Rate", value: $ttsRate, range: 0.3...0.7)
             CapSlider(title: "Pitch", value: $ttsPitch, range: 0.5...1.8)
+            HStack(spacing: 10) {
+                Picker("Voice", selection: $ttsVoiceID) {
+                    Text("Default voice").tag("")
+                    ForEach(ttsVoices, id: \.identifier) { voice in
+                        Text("\(voice.name) (\(voice.language))")
+                            .tag(voice.identifier)
+                    }
+                }
+                .pickerStyle(.menu).tint(CapTheme.accent)
+                Spacer()
+                Button {
+                    let sample = ttsText.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    TTSEngine.previewVoice(
+                        text: sample.isEmpty
+                            ? "Hi, this is your Cap voice." : sample,
+                        rate: Float(ttsRate), pitch: Float(ttsPitch),
+                        voiceIdentifier: ttsVoiceID.isEmpty ? nil : ttsVoiceID)
+                } label: {
+                    Label("Preview", systemImage: "play.circle")
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+            }
+            .onAppear { loadVoices() }
             Button {
                 let raw = ttsText.isEmpty ? (store.selectedOverlay?.text ?? "") : ttsText
                 let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -598,9 +627,11 @@ struct TextSheet: View {
                 let startAt = store.playhead
                 let generation = store.generationToken
                 Task {
-                    if let name = await TTSEngine.render(text: text, rate: Float(ttsRate),
-                                                         pitch: Float(ttsPitch),
-                                                         in: store.mediaDir) {
+                    if let name = await TTSEngine.render(
+                        text: text, rate: Float(ttsRate),
+                        pitch: Float(ttsPitch),
+                        voiceIdentifier: ttsVoiceID.isEmpty ? nil : ttsVoiceID,
+                        in: store.mediaDir) {
                         guard generation == store.generationToken else {
                             store.status = "Voice cancelled — project changed"; return
                         }
@@ -619,6 +650,33 @@ struct TextSheet: View {
                     .foregroundColor(.white)
             }
         }
+    }
+    /// System voices for the picker: current language first, then
+    /// English voices, each group by name. A saved voice that the
+    /// filter would hide is kept in the list so the picker still
+    /// shows the current selection.
+    private func loadVoices() {
+        guard ttsVoices.isEmpty else { return }
+        let current = String(Locale.current.identifier.prefix(2))
+            .lowercased()
+        func rank(_ voice: AVSpeechSynthesisVoice) -> Int {
+            let lang = voice.language.lowercased()
+            if lang.hasPrefix(current) { return 0 }
+            if lang.hasPrefix("en") { return 1 }
+            return 2
+        }
+        var voices = AVSpeechSynthesisVoice.speechVoices()
+            .filter { rank($0) < 2 }
+            .sorted {
+                rank($0) != rank($1) ? rank($0) < rank($1)
+                    : $0.name < $1.name
+            }
+        if !ttsVoiceID.isEmpty,
+           !voices.contains(where: { $0.identifier == ttsVoiceID }),
+           let saved = AVSpeechSynthesisVoice(identifier: ttsVoiceID) {
+            voices.insert(saved, at: 0)
+        }
+        ttsVoices = voices
     }
     private func overlayEditor(_ overlay: Overlay) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -674,6 +732,12 @@ struct TextSheet: View {
             colorRow(title: "BG", current: overlay.backgroundHex ?? "") { hex in
                 store.updateOverlayDiscrete { $0.backgroundHex = hex }
             }
+            if overlay.kind == .caption {
+                Toggle("Karaoke word highlight", isOn: Binding(
+                    get: { overlay.karaoke },
+                    set: { v in store.updateOverlayDiscrete { $0.karaoke = v } }))
+                    .tint(CapTheme.accent)
+            }
             positionSliders(overlay)
             Button(role: .destructive) { store.deleteSelected() } label: {
                 Label("Delete text", systemImage: "trash")
@@ -726,13 +790,43 @@ struct TextSheet: View {
 }
 
 enum TTSEngine {
-    static func render(text: String, rate: Float, pitch: Float, in dir: URL) async -> String? {
+    /// The picked voice, falling back to en-US when the identifier
+    /// is empty or that voice is no longer installed.
+    static func voice(identifier: String?) -> AVSpeechSynthesisVoice? {
+        if let identifier, !identifier.isEmpty,
+           let picked = AVSpeechSynthesisVoice(identifier: identifier) {
+            return picked
+        }
+        return AVSpeechSynthesisVoice(language: "en-US")
+    }
+    /// Retained so a preview keeps speaking after the tap; a new
+    /// preview stops the previous one.
+    private static var previewSynth: AVSpeechSynthesizer? = nil
+    static func previewVoice(text: String, rate: Float, pitch: Float,
+                             voiceIdentifier: String?) {
+        previewSynth?.stopSpeaking(at: .immediate)
+        // Playback category so the preview is audible even with
+        // the silent switch on.
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.rate = rate
+        utterance.pitchMultiplier = pitch
+        utterance.voice = voice(identifier: voiceIdentifier)
+        let synth = AVSpeechSynthesizer()
+        previewSynth = synth
+        synth.speak(utterance)
+    }
+    static func render(text: String, rate: Float, pitch: Float,
+                       voiceIdentifier: String? = nil,
+                       in dir: URL) async -> String? {
         let name = "tts-\(UUID().uuidString).wav"
         let url = dir.appendingPathComponent(name)
         let utterance = AVSpeechUtterance(string: text)
         utterance.rate = rate
         utterance.pitchMultiplier = pitch
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        utterance.voice = voice(identifier: voiceIdentifier)
         // Box retains the synthesizer for the whole render; a bare
         // local could be released mid-render, truncating the file.
         final class Box {
@@ -1074,6 +1168,18 @@ struct CaptionsSheet: View {
     @EnvironmentObject var store: CapStore
     @State private var manualText = ""
     @State private var busy = false
+    @State private var showCaptionImporter = false
+    @State private var srtExportURL: URL? = nil
+    @State private var vttExportURL: URL? = nil
+    private var captions: [Overlay] {
+        store.project.overlays.filter { $0.kind == .caption }
+    }
+    /// Changes whenever caption timing/text changes, so the export
+    /// files below are rewritten before they can be shared stale.
+    private var captionSignature: String {
+        captions.map { "\($0.start)-\($0.end)-\($0.text)" }
+            .joined(separator: "|")
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Button {
@@ -1118,7 +1224,111 @@ struct CaptionsSheet: View {
                 store.deleteAllCaptions()
             }
             .buttonStyle(.bordered).tint(.red)
+            Divider().background(Color.white.opacity(0.12))
+            Text("Karaoke captions").font(.headline)
+            Toggle("Highlight spoken word (all captions)", isOn: Binding(
+                get: { !captions.isEmpty && captions.allSatisfy { $0.karaoke } },
+                set: { v in store.setKaraokeForAllCaptions(v) }))
+                .tint(CapTheme.accent)
+                .disabled(captions.isEmpty)
+            if let selected = store.selectedOverlay,
+               selected.kind == .caption {
+                Toggle("Karaoke for selected caption", isOn: Binding(
+                    get: { selected.karaoke },
+                    set: { v in
+                        store.updateOverlayDiscrete { $0.karaoke = v }
+                    }))
+                    .tint(CapTheme.accent)
+            }
+            Text("The word being spoken lights up as the caption plays, in preview and export.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
+            Divider().background(Color.white.opacity(0.12))
+            Text("Import / export captions").font(.headline)
+            Button {
+                showCaptionImporter = true
+            } label: {
+                Label("Import SRT / VTT file",
+                      systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.bordered).tint(CapTheme.accent)
+            HStack(spacing: 10) {
+                if let srtExportURL {
+                    ShareLink(item: srtExportURL) {
+                        Label("Export SRT", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .foregroundColor(.white)
+                    }
+                } else {
+                    Button("Export SRT") {
+                        store.status = "No captions to export"
+                    }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                }
+                if let vttExportURL {
+                    ShareLink(item: vttExportURL) {
+                        Label("Export VTT", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(CapTheme.panelLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .foregroundColor(.white)
+                    }
+                } else {
+                    Button("Export VTT") {
+                        store.status = "No captions to export"
+                    }
+                    .buttonStyle(.bordered).tint(CapTheme.accent)
+                }
+            }
+            Text(captions.isEmpty
+                 ? "Importing replaces the current captions."
+                 : "\(captions.count) captions — importing replaces them; export shares a subtitle file.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
         }
+        .onAppear { refreshCaptionExports() }
+        .onChange(of: captionSignature) { _ in refreshCaptionExports() }
+        .fileImporter(
+            isPresented: $showCaptionImporter,
+            allowedContentTypes: ([UTType(filenameExtension: "srt"),
+                                   UTType(filenameExtension: "vtt"),
+                                   UTType.plainText] as [UTType?])
+                .compactMap { $0 },
+            allowsMultipleSelection: false) { result in
+            guard case .success(let urls) = result,
+                  let url = urls.first else { return }
+            importCaptionFile(url)
+        }
+    }
+    /// Read a picked .srt/.vtt file (security-scoped, like media
+    /// import) and hand its text to the store.
+    private func importCaptionFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            store.status = "Could not read that caption file"; return
+        }
+        // UTF-8 normally; UTF-16 covers Windows-exported subtitle files.
+        guard let text = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .utf16) else {
+            store.status = "Could not read that caption file"; return
+        }
+        store.importCaptions(fromText: text)
+    }
+    /// Write shareable .srt/.vtt temp files for the current captions
+    /// (nil when there is nothing to export).
+    private func refreshCaptionExports() {
+        func write(_ text: String?, _ name: String) -> URL? {
+            guard let text else { return nil }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(name)
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                return url
+            } catch { return nil }
+        }
+        srtExportURL = write(store.exportSRT(), "cap-captions.srt")
+        vttExportURL = write(store.exportVTT(), "cap-captions.vtt")
     }
     private func autoCaptions() async {
         // Source carries its full timeline mapping (trim/speed/position),

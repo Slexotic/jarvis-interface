@@ -71,6 +71,41 @@ enum SelfTest {
 
         check("caption timeline map", abs(captionTimelineTime(
             source: 7, trimStart: 2, speed: 2, timelineStart: 3) - 5.5) < 0.001)
+        // SRT/WebVTT import + export round trip (mirror of unit tests).
+        let srtParsed = parseCaptions(
+            "2\r\n00:00:04,000 --> 00:00:06,500 X1:10\r\n<i>Second</i> line\r\n\r\n"
+            + "1\r\n00:00:01,000 --> 00:00:04,500\r\nFirst &amp; foremost\r\n")
+        check("srt parse sort/clamp/tags", srtParsed.count == 2
+              && srtParsed[0].end == 4
+              && srtParsed[0].text == "First & foremost"
+              && srtParsed[1].text == "Second line")
+        let vttParsed = parseCaptions(
+            "WEBVTT\n\nNOTE\nskip 00:00:99.000 --> nope\n\n"
+            + "00:01.500 --> 00:03.000 align:center\n<v A>Hello</v> world\n")
+        check("vtt parse header/note/settings", vttParsed.count == 1
+              && abs(vttParsed[0].start - 1.5) < 0.001
+              && vttParsed[0].text == "Hello world")
+        let exportLines: [CaptionLine] = [(0, 1.5, "Hello world"),
+                                          (59.9996, 61, "Edge"),
+                                          (3661.5, 3663.25, "Hour")]
+        let vttBack = parseCaptions(formatVTT(exportLines))
+        check("caption format ms edge",
+              formatSRT(exportLines).contains("00:01:00,000 --> 00:01:01,000")
+              && formatVTT(exportLines).contains("01:01:01.500 --> 01:01:03.250")
+              && parseCaptions(formatSRT(exportLines)).count == 3
+              && vttBack.count == 3 && vttBack[1].start == 60)
+        check("karaoke word index",
+              karaokeWordIndex(elapsed: 0.9, duration: 5,
+                               words: ["a", "bbbb"]) == 0
+              && karaokeWordIndex(elapsed: 1, duration: 5,
+                                  words: ["a", "bbbb"]) == 1
+              && karaokeWordIndex(elapsed: 99, duration: 5,
+                                  words: ["a", "bbbb"]) == 1
+              && karaokeWordIndex(elapsed: 1, duration: 5,
+                                  words: []) == nil)
+        let legacyOverlay = try? JSONDecoder().decode(
+            Overlay.self, from: Data(#"{"kind":"caption","text":"hi"}"#.utf8))
+        check("legacy overlay karaoke off", legacyOverlay?.karaoke == false)
         // Timeline gesture math: trim handles, snapping, lanes.
         var tc = Clip(fileName: "t.mp4", name: "t", isImage: false, sourceDuration: 10)
         tc.trimStart = 2; tc.trimEnd = 8; tc.speed = 2
@@ -143,6 +178,43 @@ enum SelfTest {
             }
         }
         check("text overlay on canvas", brightest > 0.7)
+        // Karaoke caption: the spoken word renders in the highlight
+        // color; the same caption with karaoke off has none of it.
+        func yellowPixels(_ frame: UIImage?) -> Int {
+            var count = 0
+            for fy in stride(from: 0.36, through: 0.64, by: 0.02) {
+                for fx in stride(from: 0.1, through: 0.9, by: 0.02) {
+                    if let px = pixel(frame, fx, fy),
+                       px.r > 0.6, px.g > 0.55, px.b < 0.45,
+                       px.r - px.b > 0.3 {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+        var karaokeProject = CapProject()
+        karaokeProject.backgroundBlur = false
+        var karaokeCaption = Overlay(kind: .caption, text: "HELLO WORLD",
+                                     start: 0, duration: 2, y: 0.5)
+        karaokeCaption.fontSize = 120
+        karaokeCaption.backgroundHex = "#000000"
+        karaokeCaption.strokeWidth = 0
+        karaokeCaption.shadow = false
+        karaokeCaption.karaoke = true
+        karaokeProject.overlays = [karaokeCaption]
+        let karaokeFrame = CapRenderer.shared.frame(
+            project: karaokeProject, at: 0.1, scale: 0.25,
+            mediaURL: mediaURL)
+        let karaokeYellow = yellowPixels(karaokeFrame)
+        check("karaoke highlight pixels \(karaokeYellow)",
+              karaokeYellow >= 3)
+        karaokeProject.overlays[0].karaoke = false
+        let plainCaptionFrame = CapRenderer.shared.frame(
+            project: karaokeProject, at: 0.1, scale: 0.25,
+            mediaURL: mediaURL)
+        check("karaoke off no highlight",
+              yellowPixels(plainCaptionFrame) == 0)
         // Solid red image clip: invert at intensity 0 is identity,
         // at 1 it inverts; chroma key removes green to background.
         if solidPNG("selftest-red.png", .red),

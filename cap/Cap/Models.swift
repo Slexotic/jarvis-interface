@@ -280,6 +280,10 @@ struct Overlay: Codable, Identifiable, Equatable {
     var animationOut: AnimationKind = .none
     var animationCombo: AnimationKind = .none
     var keyframes: [Keyframe] = []
+    /// Karaoke captions: highlight the currently-spoken word
+    /// (word timing proportional to word length). Default off so
+    /// existing projects render identically.
+    var karaoke = false
     var end: Double { start + duration }
 }
 
@@ -592,6 +596,7 @@ extension Overlay {
         animationOut = c.enumValue("animationOut", animationOut)
         animationCombo = c.enumValue("animationCombo", animationCombo)
         keyframes = c.value("keyframes", keyframes)
+        karaoke = c.value("karaoke", karaoke)
     }
 }
 extension AudioTrack {
@@ -701,4 +706,234 @@ extension CapProject {
 func captionTimelineTime(source: Double, trimStart: Double,
                          speed: Double, timelineStart: Double) -> Double {
     timelineStart + (source - trimStart) / max(0.1, speed)
+}
+
+// MARK: - Caption files (SRT / WebVTT) + karaoke
+// Pure functions so unit tests can cover them without the UI.
+
+typealias CaptionLine = (start: Double, end: Double, text: String)
+
+/// Parse one caption timestamp: HH:MM:SS,mmm / HH:MM:SS.mmm /
+/// MM:SS.mmm (hours optional, fraction optional). nil if invalid.
+func parseCaptionTimestamp(_ token: String) -> Double? {
+    let t = token.trimmingCharacters(in: .whitespaces)
+    guard !t.isEmpty, !t.hasPrefix("-"), !t.hasPrefix("+") else { return nil }
+    let parts = t.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 2 || parts.count == 3 else { return nil }
+    func digits(_ sub: Substring) -> Int? {
+        guard !sub.isEmpty,
+              sub.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(String(sub))
+    }
+    let secPieces = parts[parts.count - 1].split(
+        whereSeparator: { $0 == "," || $0 == "." },
+        omittingEmptySubsequences: false)
+    guard secPieces.count == 1 || secPieces.count == 2,
+          let seconds = digits(secPieces[0]), seconds < 60,
+          let minutes = digits(parts[parts.count - 2]) else { return nil }
+    var hours = 0
+    if parts.count == 3 {
+        guard minutes < 60, let h = digits(parts[0]) else { return nil }
+        hours = h
+    }
+    var ms = 0
+    if secPieces.count == 2 {
+        // ".5" means 500ms; extra digits past milliseconds truncate.
+        let frac = String(secPieces[1])
+        guard !frac.isEmpty, frac.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int(String((frac + "000").prefix(3)))
+        else { return nil }
+        ms = value
+    }
+    return Double(hours * 3600 + minutes * 60 + seconds) + Double(ms) / 1000
+}
+
+/// Strip HTML-ish caption markup (<i>, <b>, <font ...>, <v Name>,
+/// karaoke <00:00:01.000> tags) and ASS override blocks ({\an8}).
+func stripCaptionMarkup(_ s: String) -> String {
+    let chars = Array(s)
+    var out = ""
+    var i = 0
+    while i < chars.count {
+        if chars[i] == "<" {
+            while i < chars.count, chars[i] != ">" { i += 1 }
+            i += 1  // past ">" (or past the end)
+        } else if chars[i] == "{", i + 1 < chars.count, chars[i + 1] == "\\" {
+            while i < chars.count, chars[i] != "}" { i += 1 }
+            i += 1
+        } else {
+            out.append(chars[i])
+            i += 1
+        }
+    }
+    // Common entities; &amp; last so "&amp;lt;" stays literal "&lt;".
+    for (entity, replacement) in [("&nbsp;", " "), ("&lt;", "<"),
+                                  ("&gt;", ">"), ("&quot;", "\""),
+                                  ("&#39;", "'"), ("&apos;", "'"),
+                                  ("&amp;", "&")] {
+        out = out.replacingOccurrences(of: entity, with: replacement)
+    }
+    return out
+}
+
+/// Sort by start, drop empty/zero/negative-duration lines, clamp
+/// overlaps to the next line's start (same-start duplicates keep
+/// the longest). Shared by import and export so they agree.
+func normalizedCaptionLines(_ lines: [CaptionLine]) -> [CaptionLine] {
+    let cleaned = lines
+        .map { (start: max(0, $0.start), end: $0.end, text: $0.text) }
+        .filter { $0.end > $0.start
+            && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        .sorted { $0.start != $1.start ? $0.start < $1.start : $0.end > $1.end }
+    var kept: [CaptionLine] = []
+    for line in cleaned {
+        if var last = kept.last {
+            if line.start <= last.start { continue }
+            if line.start < last.end {
+                last.end = line.start
+                kept[kept.count - 1] = last
+            }
+        }
+        kept.append(line)
+    }
+    return kept
+}
+
+/// Parse an SRT or WebVTT file's text into caption lines. Handles
+/// cue numbers/identifiers, the WEBVTT header, NOTE/STYLE/REGION
+/// blocks, cue settings after the end time, markup tags, multi-line
+/// cue text (joined with a space), CRLF/CR and BOM. Invalid,
+/// zero/negative-duration and empty cues are dropped; out-of-order
+/// cues are sorted and overlaps clamped.
+func parseCaptions(_ raw: String) -> [CaptionLine] {
+    var text = raw.replacingOccurrences(of: "\u{FEFF}", with: "")
+    text = text.replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    // Split into blank-line-separated blocks.
+    var blocks: [[String]] = []
+    var block: [String] = []
+    for line in text.components(separatedBy: "\n") {
+        if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            if !block.isEmpty { blocks.append(block); block = [] }
+        } else {
+            block.append(line)
+        }
+    }
+    if !block.isEmpty { blocks.append(block) }
+
+    var lines: [CaptionLine] = []
+    for var cue in blocks {
+        let first = cue[0].trimmingCharacters(in: .whitespaces)
+        if first.hasPrefix("WEBVTT") {
+            cue.removeFirst()
+            if cue.isEmpty { continue }
+        } else if first == "NOTE" || first.hasPrefix("NOTE ")
+                    || first.hasPrefix("NOTE\t") || first == "STYLE"
+                    || first == "REGION" {
+            continue
+        }
+        guard let timingIndex = cue.firstIndex(where: { $0.contains("-->") })
+        else { continue }
+        let timing = cue[timingIndex].components(separatedBy: "-->")
+        guard timing.count >= 2,
+              let startToken = timing[0].split(
+                  whereSeparator: { $0.isWhitespace }).last,
+              let endToken = timing[1].split(
+                  whereSeparator: { $0.isWhitespace }).first,
+              let start = parseCaptionTimestamp(String(startToken)),
+              let end = parseCaptionTimestamp(String(endToken)),
+              end > start else { continue }
+        // Cue settings after the end time are ignored (endToken is
+        // the first token); text lines join with a space.
+        let cueText = cue[(timingIndex + 1)...]
+            .map { stripCaptionMarkup($0) }
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard !cueText.isEmpty else { continue }
+        lines.append((start: start, end: end, text: cueText))
+    }
+    return normalizedCaptionLines(lines)
+}
+
+/// HH:MM:SS<sep>mmm. Rounds via total milliseconds so 59.9996s
+/// formats as 00:01:00,000 — never a 1000ms or 60s field.
+func captionTimestamp(_ seconds: Double, separator: Character) -> String {
+    let totalMs = Int((max(0, seconds) * 1000).rounded())
+    let ms = totalMs % 1000
+    let totalSec = totalMs / 1000
+    return String(format: "%02d:%02d:%02d\(separator)%03d",
+                  totalSec / 3600, (totalSec / 60) % 60, totalSec % 60, ms)
+}
+
+private func captionExportText(_ text: String) -> String {
+    text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+/// Numbered SRT (comma milliseconds). Empty input -> "".
+func formatSRT(_ lines: [CaptionLine]) -> String {
+    let kept = normalizedCaptionLines(lines)
+    guard !kept.isEmpty else { return "" }
+    let blocks = kept.enumerated().map { index, line in
+        "\(index + 1)\n"
+            + "\(captionTimestamp(line.start, separator: ",")) --> "
+            + "\(captionTimestamp(line.end, separator: ","))\n"
+            + captionExportText(line.text)
+    }
+    return blocks.joined(separator: "\n\n") + "\n"
+}
+
+/// WebVTT (header, dot milliseconds). Empty input -> header only.
+func formatVTT(_ lines: [CaptionLine]) -> String {
+    let kept = normalizedCaptionLines(lines)
+    guard !kept.isEmpty else { return "WEBVTT\n" }
+    let blocks = kept.map { line in
+        "\(captionTimestamp(line.start, separator: ".")) --> "
+            + "\(captionTimestamp(line.end, separator: "."))\n"
+            + captionExportText(line.text)
+    }
+    return "WEBVTT\n\n" + blocks.joined(separator: "\n\n") + "\n"
+}
+
+/// Words of a caption with their ranges in the original text, so
+/// the renderer can highlight one word in the exact same layout.
+func karaokeWords(in text: String) -> [(word: String, range: NSRange)] {
+    var result: [(word: String, range: NSRange)] = []
+    var wordStart: String.Index? = nil
+    func flush(end: String.Index) {
+        if let start = wordStart {
+            result.append((word: String(text[start..<end]),
+                           range: NSRange(start..<end, in: text)))
+            wordStart = nil
+        }
+    }
+    for index in text.indices {
+        if text[index].isWhitespace {
+            flush(end: index)
+        } else if wordStart == nil {
+            wordStart = index
+        }
+    }
+    flush(end: text.endIndex)
+    return result
+}
+
+/// Index of the word being spoken at `elapsed` into a caption of
+/// `duration`, with each word's share proportional to its length.
+/// nil for no words or a non-positive duration; elapsed before the
+/// start gives the first word, past the end the last.
+func karaokeWordIndex(elapsed: Double, duration: Double,
+                      words: [String]) -> Int? {
+    guard !words.isEmpty, duration > 0, duration.isFinite,
+          elapsed.isFinite else { return nil }
+    if elapsed >= duration { return words.count - 1 }
+    let fraction = max(0, elapsed) / duration
+    let weights = words.map { Double(max(1, $0.count)) }
+    let target = fraction * weights.reduce(0, +)
+    var cumulative = 0.0
+    for (index, weight) in weights.enumerated() {
+        cumulative += weight
+        if target < cumulative { return index }
+    }
+    return words.count - 1
 }

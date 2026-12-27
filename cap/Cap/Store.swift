@@ -512,6 +512,60 @@ final class CapStore: ObservableObject {
         }
         save(); status = "\(kept.count) captions added"
     }
+    /// Import an SRT/WebVTT file's text, replacing existing captions
+    /// (same path as auto captions, so clamping/undo behave alike).
+    /// Karaoke carries over if the replaced captions had it on.
+    func importCaptions(fromText text: String) {
+        let lines = parseCaptions(text)
+        guard !lines.isEmpty else {
+            status = "No captions found in that file"; return
+        }
+        if project.duration > 0, lines[0].start >= project.duration {
+            status = "Those captions start past the end of this project"
+            return
+        }
+        let wasKaraoke = project.overlays.contains {
+            $0.kind == .caption && $0.karaoke
+        }
+        addCaptions(lines)
+        let count = project.overlays.filter { $0.kind == .caption }.count
+        guard count > 0 else { return }  // addCaptions set the status
+        if wasKaraoke {
+            for i in project.overlays.indices
+            where project.overlays[i].kind == .caption {
+                project.overlays[i].karaoke = true
+            }
+            save()
+        }
+        status = "Imported \(count) captions"
+    }
+    /// Current captions as export lines, sorted by start.
+    var captionLines: [CaptionLine] {
+        normalizedCaptionLines(project.overlays
+            .filter { $0.kind == .caption }
+            .map { (start: $0.start, end: $0.end, text: $0.text) })
+    }
+    /// SRT export text, or nil when there are no captions.
+    func exportSRT() -> String? {
+        let lines = captionLines
+        return lines.isEmpty ? nil : formatSRT(lines)
+    }
+    /// WebVTT export text, or nil when there are no captions.
+    func exportVTT() -> String? {
+        let lines = captionLines
+        return lines.isEmpty ? nil : formatVTT(lines)
+    }
+    /// Karaoke word-highlight on/off for every caption.
+    func setKaraokeForAllCaptions(_ on: Bool) {
+        guard project.overlays.contains(where: { $0.kind == .caption })
+        else { status = "No captions yet"; return }
+        pushUndo()
+        for i in project.overlays.indices
+        where project.overlays[i].kind == .caption {
+            project.overlays[i].karaoke = on
+        }
+        save(); status = on ? "Karaoke captions on" : "Karaoke captions off"
+    }
     func deleteAllCaptions() {
         guard project.overlays.contains(where: { $0.kind == .caption }) else {
             status = "No captions to delete"; return

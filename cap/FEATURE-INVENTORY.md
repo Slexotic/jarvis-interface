@@ -19,8 +19,8 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
 - Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
 - Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades — Cap: all; SFX synthesized in-app (pop/whoosh/riser/impact) instead of CapCut library.
-- Captions: auto captions (speech), caption styles, manual captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets.
-- Text-to-speech voices — Cap: system voices, rate/pitch, rendered to voice track.
+- Captions: auto captions (speech), caption styles, manual captions, SRT/WebVTT import/export, karaoke word-highlight captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets + manual captions + SRT/WebVTT file import (replaces captions) and export via share sheet + karaoke highlight (spoken word lights up, timing proportional to word length; not speech-aligned per word).
+- Text-to-speech voices — Cap: system voices with a voice picker (current-language + English voices, persisted choice, preview button), rate/pitch, rendered to voice track; script-to-video uses the default voice.
 - Templates — Cap: own template presets (Beat Cut/Glow/Caption/Velocity/Cinematic) applying ratio/filter/effect/transition/text; NOT CapCut's template/asset/music library (copyrighted service content).
 - Auto cut / beat sync — Cap: split-at-beats, auto beat detection.
 - Script to video — Cap: script lines → timed captions + TTS voice + gradient background.
