@@ -33,12 +33,18 @@ check("catalogs", TransitionKind.allCases.count >= 18
 let legacy = #"{"name":"Old Edit","clips":[{"fileName":"a.mp4","name":"a","sourceDuration":5,"transition":"BogusKind","speedCurve":"Nope"}],"overlays":[{"kind":"text","text":"hi"}]}"#
 let legacyProject = try? JSONDecoder().decode(CapProject.self, from: Data(legacy.utf8))
 check("legacy decode", legacyProject != nil)
-check("legacy defaults", legacyProject?.clips.first?.speed == 1
-      && legacyProject?.clips.first?.transition == .none
-      && legacyProject?.clips.first?.speedCurve == .normal
-      && legacyProject?.ratio == .portrait
-      && legacyProject?.fps == 30
-      && legacyProject?.overlays.first?.fontSize == 72)
+check("legacy speed \(String(describing: legacyProject?.clips.first?.speed))",
+      legacyProject?.clips.first?.speed == 1)
+check("legacy transition \(String(describing: legacyProject?.clips.first?.transition))",
+      legacyProject?.clips.first?.transition == .none)
+check("legacy curve \(String(describing: legacyProject?.clips.first?.speedCurve))",
+      legacyProject?.clips.first?.speedCurve == .normal)
+check("legacy ratio \(String(describing: legacyProject?.ratio))",
+      legacyProject?.ratio == .portrait)
+check("legacy fps \(String(describing: legacyProject?.fps))",
+      legacyProject?.fps == 30)
+check("legacy fontSize \(String(describing: legacyProject?.overlays.first?.fontSize))",
+      legacyProject?.overlays.first?.fontSize == 72)
 check("legacy hasContent", legacyProject?.hasContent == true)
 // Round trip preserves project identity (saved-file key).
 var identified = CapProject(); identified.name = "Keep Me"
