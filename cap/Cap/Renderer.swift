@@ -11,6 +11,7 @@ final class CapRenderer {
     private var generators: [String: AVAssetImageGenerator] = [:]
     private var imageCache: [String: CIImage] = [:]
     private let lock = NSLock()
+    private let renderLock = NSLock()
 
     func generator(for url: URL) -> AVAssetImageGenerator {
         lock.lock(); defer { lock.unlock() }
@@ -30,14 +31,16 @@ final class CapRenderer {
         if clip.isImage {
             lock.lock(); defer { lock.unlock() }
             if let cached = imageCache[clip.fileName] { return cached }
-            guard let ui = UIImage(contentsOfFile: url.path),
-                  let cg = ui.cgImage else { return nil }
+            guard let ui = UIImage(contentsOfFile: url.path) else { return nil }
+            let fixed = ui.fixedOrientation()
+            guard let cg = fixed.cgImage else { return nil }
             let img = CIImage(cgImage: cg)
             imageCache[clip.fileName] = img
             return img
         }
         let gen = generator(for: url)
         let time = CMTime(seconds: clip.sourceTime(atLocal: t), preferredTimescale: 600)
+        renderLock.lock(); defer { renderLock.unlock() }
         guard let cg = try? gen.copyCGImage(at: time, actualTime: nil) else { return nil }
         return CIImage(cgImage: cg)
     }
@@ -92,6 +95,13 @@ final class CapRenderer {
         if adj.sharpen > 0, let filter = CIFilter(name: "CISharpenLuminance") {
             filter.setValue(img, forKey: kCIInputImageKey)
             filter.setValue(adj.sharpen * 1.5, forKey: kCIInputSharpnessKey)
+            img = filter.outputImage ?? img
+        }
+        if adj.highlights != 0 || adj.shadows != 0,
+           let filter = CIFilter(name: "CIHighlightShadowAdjust") {
+            filter.setValue(img, forKey: kCIInputImageKey)
+            filter.setValue(1 + adj.highlights * 0.5, forKey: "inputHighlightAmount")
+            filter.setValue(adj.shadows * 0.8, forKey: "inputShadowAmount")
             img = filter.outputImage ?? img
         }
         if adj.fade > 0 {
@@ -382,7 +392,7 @@ final class CapRenderer {
 
         // Keyframes + animation in/out/combo.
         let kf = interpolateKeyframes(clip.keyframes, at: t,
-            fallback: (0.5, 0.5, clip.scale, clip.rotation, clip.opacity))
+            fallback: (clip.posX, clip.posY, clip.scale, clip.rotation, clip.opacity))
         var dx = (kf.x - 0.5) * canvas.width
         var dy = (0.5 - kf.y) * canvas.height
         var scaleFactor = kf.scale
@@ -404,7 +414,8 @@ final class CapRenderer {
             scaleFactor *= tr.scale; rotation += tr.rotation; opacity *= tr.opacity
         }
         if clip.animationCombo != .none {
-            let tr = animationTransform(kind: clip.animationCombo, progress: 1,
+            let tr = animationTransform(kind: clip.animationCombo,
+                                        progress: t.truncatingRemainder(dividingBy: 1),
                                         isOut: false, time: t)
             dx += tr.dx * canvas.width; dy += tr.dy * canvas.height
             scaleFactor *= tr.scale; rotation += tr.rotation
@@ -423,6 +434,9 @@ final class CapRenderer {
         if opacity < 1 {
             img = img.applyingFilter("CIColorMatrix", parameters: [
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, opacity)))])
+        }
+        if clip.startTime > 0 || scaleFactor < 0.99 {
+            return img.cropped(to: canvas)
         }
         let bg = CIImage(color: Self.ciColor(project.backgroundHex)).cropped(to: canvas)
         return img.composited(over: bg).cropped(to: canvas)
@@ -528,7 +542,8 @@ final class CapRenderer {
             rotation += tr.rotation; opacity *= tr.opacity
         }
         if o.animationCombo != .none {
-            let tr = animationTransform(kind: o.animationCombo, progress: 1,
+            let tr = animationTransform(kind: o.animationCombo,
+                                        progress: local.truncatingRemainder(dividingBy: 1),
                                         isOut: false, time: local)
             dx += tr.dx; dy += tr.dy; scaleFactor *= tr.scale; rotation += tr.rotation
         }
@@ -672,6 +687,14 @@ final class CapRenderer {
                 }
             }
         }
+        for overlayClip in project.overlayClips {
+            let local = t - overlayClip.startTime
+            if local >= 0, local < overlayClip.duration {
+                let pip = clipFrame(overlayClip, local: local, project: project,
+                                    canvas: canvas, mediaURL: mediaURL)
+                img = pip.composited(over: img).cropped(to: canvas)
+            }
+        }
         for overlay in project.overlays {
             if let overlayImg = overlayImage(overlay, at: t, canvas: canvas) {
                 img = overlayImg.composited(over: img).cropped(to: canvas)
@@ -701,5 +724,13 @@ extension CapRenderer {
         return img.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: clear, kCIInputMaskImageKey: mask,
         ]).cropped(to: canvas)
+    }
+}
+
+extension UIImage {
+    func fixedOrientation() -> UIImage {
+        if imageOrientation == .up { return self }
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in draw(in: CGRect(origin: .zero, size: size)) }
     }
 }

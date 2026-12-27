@@ -157,6 +157,9 @@ struct RootView: View {
         Button {
             store.newProject()
             store.project.name = title
+            if title == "Cinematic" { store.project.ratio = .landscape }
+            store.save()
+            store.status = "Template \(title): add clips, then Project → Templates to apply"
             inEditor = true
         } label: {
             VStack(alignment: .leading, spacing: 8) {

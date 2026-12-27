@@ -42,13 +42,18 @@ final class CapStore: ObservableObject {
         }
     }
     func saveNamed() {
-        let name = project.name.isEmpty ? "Untitled Edit" : project.name
+        let raw = project.name.isEmpty ? "Untitled Edit" : project.name
+        let name = raw.replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
         let url = docs.appendingPathComponent("saved-\(name).json")
-        if let data = try? JSONEncoder().encode(project) {
-            try? data.write(to: url, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(project)
+            try data.write(to: url, options: .atomic)
+            refreshSaved()
+            status = "Project saved"
+        } catch {
+            status = "Save failed: \(error.localizedDescription)"
         }
-        refreshSaved()
-        status = "Project saved"
     }
     func refreshSaved() {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: docs.path)) ?? []
@@ -88,12 +93,16 @@ final class CapStore: ObservableObject {
         pushUndo(); change(&project); save()
     }
 
-    var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } }
+    var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } ?? project.overlayClips.first { $0.id == selectedClipID } }
     var selectedOverlay: Overlay? { project.overlays.first { $0.id == selectedOverlayID } }
     func updateClip(_ change: (inout Clip) -> Void) {
-        guard let id = selectedClipID,
-              let i = project.clips.firstIndex(where: { $0.id == id }) else { return }
-        change(&project.clips[i]); save()
+        guard let id = selectedClipID else { return }
+        if let i = project.clips.firstIndex(where: { $0.id == id }) {
+            change(&project.clips[i])
+        } else if let i = project.overlayClips.firstIndex(where: { $0.id == id }) {
+            change(&project.overlayClips[i])
+        } else { return }
+        save()
     }
     func updateClipDiscrete(_ change: (inout Clip) -> Void) { pushUndo(); updateClip(change) }
     func updateOverlay(_ change: (inout Overlay) -> Void) {
@@ -114,7 +123,7 @@ final class CapStore: ObservableObject {
         return name
     }
     func addClip(fileName: String, name: String, isImage: Bool) async {
-        var dur = 3.0
+        var dur = isImage ? 30.0 : 3.0
         if !isImage {
             let asset = AVURLAsset(url: mediaURL(fileName))
             if let d = try? await asset.load(.duration), d.seconds.isFinite, d.seconds > 0 {
@@ -152,7 +161,19 @@ final class CapStore: ObservableObject {
         pushUndo()
         let cutSource = clip.sourceTime(atLocal: local)
         var a = clip; var b = clip; b.id = UUID()
-        a.trimEnd = cutSource; b.trimStart = cutSource
+        if clip.reverse {
+            a.trimStart = cutSource; a.trimEnd = clip.trimEnd ?? clip.sourceDuration
+            b.trimStart = clip.trimStart; b.trimEnd = cutSource
+        } else {
+            a.trimEnd = cutSource; b.trimStart = cutSource
+        }
+        a.speedCurve = .normal; b.speedCurve = .normal
+        a.freeze = false; b.freeze = false
+        a.keyframes = clip.keyframes.filter { $0.time <= local }
+        b.keyframes = clip.keyframes.filter { $0.time > local }.map {
+            var k = $0; k.time -= local; return k
+        }
+        a.animationOut = .none; b.animationIn = .none
         a.transition = .none
         project.clips[idx] = a
         project.clips.insert(b, at: idx + 1)
@@ -170,7 +191,9 @@ final class CapStore: ObservableObject {
     func deleteSelected() {
         pushUndo()
         if let id = selectedClipID {
-            project.clips.removeAll { $0.id == id }; selectedClipID = nil
+            project.clips.removeAll { $0.id == id }
+            project.overlayClips.removeAll { $0.id == id }
+            selectedClipID = nil
         } else if let id = selectedOverlayID {
             project.overlays.removeAll { $0.id == id }; selectedOverlayID = nil
         }
@@ -188,6 +211,24 @@ final class CapStore: ObservableObject {
         pushUndo()
         for i in project.clips.indices { change(&project.clips[i]) }
         save(); status = "Applied to all clips"
+    }
+
+    func addOverlayClip(fileName: String, name: String, isImage: Bool) async {
+        var dur = isImage ? 30.0 : 3.0
+        if !isImage {
+            let asset = AVURLAsset(url: mediaURL(fileName))
+            if let d = try? await asset.load(.duration), d.seconds.isFinite, d.seconds > 0 {
+                dur = d.seconds
+            }
+        }
+        pushUndo()
+        var clip = Clip(fileName: fileName, name: name, isImage: isImage, sourceDuration: dur)
+        if isImage { clip.trimEnd = 3 }
+        clip.startTime = min(playhead, max(0, project.duration - 0.5))
+        clip.scale = 0.45; clip.posX = 0.72; clip.posY = 0.28
+        project.overlayClips.append(clip)
+        selectedClipID = clip.id; selectedOverlayID = nil
+        save(); status = "Overlay added — drag sliders in Edit"
     }
 
     // MARK: Overlays
@@ -234,7 +275,7 @@ final class CapStore: ObservableObject {
         if let clip = selectedClip, let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
             let local = min(max(playhead - project.clipStart(idx), 0), clip.duration)
             let cur = interpolateKeyframes(clip.keyframes, at: local,
-                fallback: (0.5, 0.5, clip.scale, clip.rotation, clip.opacity))
+                fallback: (clip.posX, clip.posY, clip.scale, clip.rotation, clip.opacity))
             project.clips[idx].keyframes.append(
                 Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
                          rotation: cur.rotation, opacity: cur.opacity))

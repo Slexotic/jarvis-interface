@@ -56,6 +56,7 @@ struct EditorView: View {
     @State private var showFileImporter = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var pendingImport: String? = nil
+    @State private var importAsOverlay = false
     @State private var isPlaying = false
     @State private var previewImage: UIImage? = nil
     @State private var playTimer: Timer? = nil
@@ -112,7 +113,11 @@ struct EditorView: View {
         }) { tool in
             ToolSheet(tool: tool,
                       onImportPhotos: { pendingImport = "photos"; activeTool = nil },
-                      onImportFiles: { pendingImport = "files"; activeTool = nil })
+                      onImportFiles: { pendingImport = "files"; activeTool = nil },
+                      onImportOverlay: {
+                          importAsOverlay = true
+                          pendingImport = "photos"; activeTool = nil
+                      })
                 .environmentObject(store)
                 .presentationDetents([.height(380), .large])
                 .presentationDragIndicator(.visible)
@@ -239,18 +244,21 @@ struct EditorView: View {
             .gesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { value in
-                        pause()
+                        if dragOrigin == nil {
+                            pause()
+                            dragOrigin = store.playhead
+                        }
                         let delta = -Double(value.translation.width) / pxPerSecond
-                        seek(dragStartTime + delta)
+                        seek((dragOrigin ?? store.playhead) + delta)
                     }
-                    .onEnded { _ in dragStartTime = store.playhead }
+                    .onEnded { _ in dragOrigin = nil }
             )
-            .onAppear { dragStartTime = store.playhead }
+            
         }
         .frame(maxHeight: .infinity)
         .background(CapTheme.panel.opacity(0.55))
     }
-    @State private var dragStartTime = 0.0
+    @State private var dragOrigin: Double? = nil
 
     private var ruler: some View {
         let duration = max(store.project.duration, 10)
@@ -313,7 +321,7 @@ struct EditorView: View {
                     store.selectedOverlayID = nil
                     seek(store.project.clipStart(index))
                 }
-                // Transition diamond between clips.
+                // Transition diamond between clips (overlay, no layout width).
                 if index < store.project.clips.count - 1 {
                     Button {
                         store.selectedClipID = clip.id
@@ -333,6 +341,8 @@ struct EditorView: View {
                         }
                         .frame(width: 26, height: 62)
                     }
+                    .offset(x: -13)
+                    .frame(width: 0)
                 }
             }
             Button { showPhotoPicker = true } label: {
@@ -351,6 +361,30 @@ struct EditorView: View {
 
     private var overlayRow: some View {
         ZStack(alignment: .topLeading) {
+            ForEach(store.project.overlayClips) { clip in
+                HStack(spacing: 3) {
+                    Image(systemName: "square.stack.3d.up").font(.system(size: 9))
+                    Text(clip.name).font(.system(size: 10)).lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .frame(width: max(34, clip.duration * pxPerSecond), height: 26,
+                       alignment: .leading)
+                .background(Color.blue.opacity(0.9))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if store.selectedClipID == clip.id {
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.white, lineWidth: 2)
+                    }
+                }
+                .offset(x: clip.startTime * pxPerSecond)
+                .onTapGesture {
+                    store.selectedClipID = clip.id
+                    store.selectedOverlayID = nil
+                    seek(clip.startTime)
+                    activeTool = .edit
+                }
+            }
             ForEach(store.project.overlays) { overlay in
                 HStack(spacing: 3) {
                     Image(systemName: overlay.kind == .text || overlay.kind == .caption
@@ -496,8 +530,7 @@ struct EditorView: View {
         isPlaying = false
         playTimer?.invalidate(); playTimer = nil
         audioPlayer?.pause(); audioPlayer = nil
-        dragStartTime = store.playhead
-    }
+        }
 
     // MARK: Import
     private func importPhotos(_ items: [PhotosPickerItem]) async {
@@ -505,9 +538,13 @@ struct EditorView: View {
             let isImage = item.supportedContentTypes.contains { $0.conforms(to: .image) }
             if !isImage, let movie = try? await item.loadTransferable(type: MovieFile.self) {
                 if let stored = try? store.copyIntoMedia(movie.url) {
-                    await store.addClip(fileName: stored,
-                                        name: "Clip \(store.project.clips.count + 1)",
-                                        isImage: false)
+                    if importAsOverlay {
+                        await store.addOverlayClip(fileName: stored, name: "Overlay", isImage: false)
+                    } else {
+                        await store.addClip(fileName: stored,
+                                            name: "Clip \(store.project.clips.count + 1)",
+                                            isImage: false)
+                    }
                 }
             } else if isImage, let data = try? await item.loadTransferable(type: Data.self) {
                 let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
@@ -515,12 +552,17 @@ struct EditorView: View {
                     .appendingPathComponent(UUID().uuidString + "." + ext)
                 if (try? data.write(to: tmp)) != nil,
                    let stored = try? store.copyIntoMedia(tmp) {
-                    await store.addClip(fileName: stored,
-                                        name: "Photo \(store.project.clips.count + 1)",
-                                        isImage: true)
+                    if importAsOverlay {
+                        await store.addOverlayClip(fileName: stored, name: "Overlay photo", isImage: true)
+                    } else {
+                        await store.addClip(fileName: stored,
+                                            name: "Photo \(store.project.clips.count + 1)",
+                                            isImage: true)
+                    }
                 }
             }
         }
+        importAsOverlay = false
         renderPreview()
     }
     private func importFiles(_ urls: [URL]) async {

@@ -209,6 +209,9 @@ struct Clip: Codable, Identifiable, Equatable {
     var scale = 1.0
     var rotation = 0.0
     var opacity = 1.0
+    var posX = 0.5
+    var posY = 0.5
+    var startTime = 0.0   // overlay clips only
     var keyframes: [Keyframe] = []
 
     var sourceSpan: Double {
@@ -273,19 +276,31 @@ struct CapProject: Codable, Equatable {
     var backgroundHex = "#000000"
     var backgroundBlur = true
     var clips: [Clip] = []
+    var overlayClips: [Clip] = []   // PiP video/photo overlays
     var overlays: [Overlay] = []
     var music: AudioTrack? = nil
     var voice: AudioTrack? = nil
     var beats: [Double] = []
-    var duration: Double { clips.reduce(0) { $0 + $1.duration } }
+    func overlap(after index: Int) -> Double {
+        guard clips.indices.contains(index), index + 1 < clips.count,
+              clips[index].transition != .none else { return 0 }
+        return min(clips[index].transitionDuration, clips[index].duration / 2,
+                   clips[index + 1].duration / 2)
+    }
+    var duration: Double {
+        var total = clips.reduce(0) { $0 + $1.duration }
+        for i in clips.indices { total -= overlap(after: i) }
+        return max(0, total)
+    }
     func clipStart(_ index: Int) -> Double {
-        clips.prefix(index).reduce(0) { $0 + $1.duration }
+        var start = clips.prefix(index).reduce(0) { $0 + $1.duration }
+        for i in 0..<index { start -= overlap(after: i) }
+        return start
     }
     func clipIndex(at t: Double) -> (index: Int, local: Double)? {
-        var acc = 0.0
         for (i, c) in clips.enumerated() {
-            if t < acc + c.duration { return (i, t - acc) }
-            acc += c.duration
+            let start = clipStart(i)
+            if t >= start, t < start + c.duration { return (i, t - start) }
         }
         if let last = clips.indices.last { return (last, clips[last].duration) }
         return nil

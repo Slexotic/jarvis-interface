@@ -7,6 +7,7 @@ struct ToolSheet: View {
     var tool: CapTool
     var onImportPhotos: () -> Void
     var onImportFiles: () -> Void
+    var onImportOverlay: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +27,7 @@ struct ToolSheet: View {
                     case .edit: EditSheet()
                     case .audio: AudioSheet(onImportFiles: onImportFiles)
                     case .text: TextSheet()
-                    case .overlay: OverlaySheet(onImportPhotos: onImportPhotos,
+                    case .overlay: OverlaySheet(onImportPhotos: onImportOverlay,
                                                 onImportFiles: onImportFiles)
                     case .effects: EffectsSheet()
                     case .filters: FiltersSheet()
@@ -247,6 +248,8 @@ struct AudioSheet: View {
                             if let name = SFXSynth.make(sfx, in: store.mediaDir) {
                                 await store.setMusic(fileName: name,
                                                      name: sfx.rawValue, voice: true)
+                                store.project.voice?.start = store.playhead
+                                store.save()
                             }
                         }
                     } label: {
@@ -467,6 +470,58 @@ final class VoiceRecorder: ObservableObject {
     }
 }
 
+struct OverlayPositionSliders: View {
+    @EnvironmentObject var store: CapStore
+    var overlay: Overlay
+    var body: some View {
+        VStack(spacing: 10) {
+            CapSlider(title: "Position X", value: Binding(
+                get: { overlay.x },
+                set: { v in store.updateOverlay { $0.x = v } }), range: 0...1)
+            CapSlider(title: "Position Y", value: Binding(
+                get: { overlay.y },
+                set: { v in store.updateOverlay { $0.y = v } }), range: 0...1)
+            CapSlider(title: "Scale", value: Binding(
+                get: { overlay.scale },
+                set: { v in store.updateOverlay { $0.scale = v } }), range: 0.2...3)
+            CapSlider(title: "Rotation", value: Binding(
+                get: { overlay.rotation },
+                set: { v in store.updateOverlay { $0.rotation = v } }),
+                range: -180...180, format: "%.0f°")
+            CapSlider(title: "Start", value: Binding(
+                get: { overlay.start },
+                set: { v in store.updateOverlay { $0.start = v } }),
+                range: 0...max(1, store.project.duration), format: "%.1fs")
+            CapSlider(title: "Duration", value: Binding(
+                get: { overlay.duration },
+                set: { v in store.updateOverlay { $0.duration = v } }),
+                range: 0.3...max(1, store.project.duration), format: "%.1fs")
+        }
+    }
+}
+struct OverlayColorRow: View {
+    var title: String
+    var current: String
+    var action: (String) -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.subheadline).frame(width: 60, alignment: .leading)
+            ForEach(["#FFFFFF", "#000000", "#FF1744", "#FFEB3B", "#00E5FF",
+                     "#69F0AE", "#FF80AB", "#FFD54F", "#B388FF"], id: \.self) { hex in
+                Button { action(hex) } label: {
+                    Circle().fill(Color(CapRenderer.color(hex)))
+                        .frame(width: 28, height: 28)
+                        .overlay {
+                            if current == hex {
+                                Circle().stroke(CapTheme.accent, lineWidth: 3)
+                            }
+                        }
+                }
+            }
+        }
+    }
+}
+
 // MARK: Text
 struct TextSheet: View {
     @EnvironmentObject var store: CapStore
@@ -505,6 +560,8 @@ struct TextSheet: View {
                                                          pitch: Float(ttsPitch),
                                                          in: store.mediaDir) {
                         await store.setMusic(fileName: name, name: "TTS voice", voice: true)
+                        store.project.voice?.start = store.playhead
+                        store.save()
                     } else {
                         store.status = "Text to speech failed"
                     }
@@ -755,6 +812,8 @@ struct AdjustSheet: View {
                 adjustSlider("Vignette", clip, \.vignette, 0...1)
                 adjustSlider("Grain", clip, \.grain, 0...1)
                 adjustSlider("Fade", clip, \.fade, 0...1)
+                adjustSlider("Highlights", clip, \.highlights, -1...1)
+                adjustSlider("Shadows", clip, \.shadows, -1...1)
                 HStack(spacing: 10) {
                     Button("Reset") {
                         store.updateClipDiscrete { $0.adjust = Adjust() }
@@ -919,7 +978,7 @@ struct KeyframeSheet: View {
             } else if let overlay = store.selectedOverlay {
                 Text("\(overlay.keyframes.count) keyframes on overlay")
                     .font(.subheadline)
-                TextSheet().positionSliders(overlay)
+                OverlayPositionSliders(overlay: overlay)
             } else { SelectClipNote() }
         }
     }
@@ -997,10 +1056,13 @@ struct CaptionsSheet: View {
         }
         let request = SFSpeechURLRecognitionRequest(url: store.mediaURL(source.file))
         request.shouldReportPartialResults = false
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
         let lines: [(start: Double, end: Double, text: String)] =
             await withCheckedContinuation { continuation in
                 var done = false
-                recognizer.recognitionTask(with: request) { result, error in
+                let task = recognizer.recognitionTask(with: request) { result, error in
                     guard !done else { return }
                     if let result, result.isFinal {
                         done = true
@@ -1023,6 +1085,13 @@ struct CaptionsSheet: View {
                         continuation.resume(returning: grouped)
                     } else if error != nil {
                         done = true
+                        continuation.resume(returning: [])
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                    if !done {
+                        done = true
+                        task.cancel()
                         continuation.resume(returning: [])
                     }
                 }
@@ -1067,8 +1136,8 @@ struct StickersSheet: View {
                 }
             }
             if let overlay = store.selectedOverlay, overlay.kind == .sticker {
-                TextSheet().positionSliders(overlay)
-                TextSheet().colorRow(title: "Color", current: overlay.colorHex) { hex in
+                OverlayPositionSliders(overlay: overlay)
+                OverlayColorRow(title: "Color", current: overlay.colorHex) { hex in
                     store.updateOverlayDiscrete { $0.colorHex = hex }
                 }
                 Button(role: .destructive) { store.deleteSelected() } label: {
