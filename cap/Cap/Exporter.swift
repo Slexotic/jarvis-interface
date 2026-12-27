@@ -121,7 +121,7 @@ final class CapExporter: ObservableObject {
         for audio in [project.music, project.voice] {
             guard let audio else { continue }
             addSource(fileName: audio.fileName, trimStart: audio.trimStart,
-                      sourceSpan: max(0, audio.sourceDuration - audio.trimStart),
+                      sourceSpan: audio.sourceSpan,
                       start: audio.start, speed: audio.speed,
                       volume: audio.volume,
                       fadeIn: audio.fadeIn, fadeOut: audio.fadeOut)

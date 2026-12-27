@@ -219,6 +219,32 @@ struct Clip: Codable, Identifiable, Equatable {
         return max(0.1, min(sourceDuration, trimEnd ?? sourceDuration) - trimStart)
     }
     var duration: Double { freeze ? max(0.5, sourceSpan) : sourceSpan / max(0.1, speed) }
+    /// Trim one timeline edge by an output-seconds delta (dragging the
+    /// left edge right is positive, dragging the right edge right is
+    /// positive). Source delta scales by speed (freeze: 1:1, its span
+    /// IS its duration); reversed clips show their source end first,
+    /// so their left edge trims trimEnd and right edge trimStart.
+    /// Span never drops below 0.2 source-seconds and never extends
+    /// past the source. Returns the output duration change applied.
+    @discardableResult
+    mutating func applyTrim(leftEdge: Bool, outputDelta: Double) -> Double {
+        let before = duration
+        let rate = freeze ? 1.0 : max(0.1, speed)
+        // Reversed: dragging either edge right moves the source
+        // boundary down (playback start is the source end).
+        let srcDelta = outputDelta * rate * (reverse && !freeze ? -1 : 1)
+        let end = trimEnd ?? sourceDuration
+        let minSpan = 0.2
+        if leftEdge != (reverse && !freeze) {
+            // Edge that moves trimStart: dragging right shortens.
+            trimStart = min(max(0, trimStart + srcDelta), end - minSpan)
+        } else {
+            // Edge that moves trimEnd: dragging right lengthens.
+            trimEnd = max(min(sourceDuration, end + srcDelta),
+                          trimStart + minSpan)
+        }
+        return duration - before
+    }
     /// Source time for output-local time.
     func sourceTime(atLocal t: Double) -> Double {
         if freeze { return trimStart }
@@ -263,10 +289,17 @@ struct AudioTrack: Codable, Equatable {
     var sourceDuration: Double
     var start = 0.0
     var trimStart = 0.0
+    var trimEnd: Double? = nil          // source seconds; nil = full
     var volume = 0.8
     var fadeIn = 0.0
     var fadeOut = 0.0
     var speed = 1.0
+    var sourceSpan: Double {
+        max(0, min(sourceDuration, trimEnd ?? sourceDuration) - trimStart)
+    }
+    /// Timeline seconds this track occupies (before project-end clamp).
+    var duration: Double { sourceSpan / max(0.1, speed) }
+    var end: Double { start + duration }
 }
 
 struct CapProject: Codable, Equatable {
@@ -308,6 +341,47 @@ struct CapProject: Codable, Equatable {
         if let last = clips.indices.last { return (last, clips[last].duration) }
         return nil
     }
+    /// Times a scrub/move/trim should magnetize to: project ends,
+    /// clip boundaries, beats, overlay and audio edges.
+    var snapTargets: [Double] {
+        var targets = [0.0, duration]
+        for i in clips.indices {
+            targets.append(clipStart(i))
+            targets.append(clipStart(i) + clips[i].duration - overlap(after: i))
+        }
+        targets += beats
+        for c in overlayClips { targets += [c.startTime, c.startTime + c.duration] }
+        for o in overlays { targets += [o.start, o.end] }
+        if let music { targets += [music.start, music.end] }
+        if let voice { targets += [voice.start, voice.end] }
+        return targets.filter { $0 >= 0 && $0 <= duration }
+    }
+}
+
+/// Snap `t` to the nearest target within `threshold` seconds.
+func snappedTime(_ t: Double, targets: [Double], threshold: Double) -> Double {
+    guard threshold > 0,
+          let best = targets.min(by: { abs($0 - t) < abs($1 - t) }),
+          abs(best - t) <= threshold else { return t }
+    return best
+}
+
+/// Greedy lane assignment so overlapping timeline items stack in rows
+/// instead of drawing on top of each other. Input order is preserved
+/// in the result; items are placed by start time.
+func timelineLanes(_ items: [(start: Double, end: Double)]) -> [Int] {
+    var lanes = [Int](repeating: 0, count: items.count)
+    var laneEnds: [Double] = []
+    for i in items.indices.sorted(by: { items[$0].start < items[$1].start }) {
+        if let lane = laneEnds.firstIndex(where: { $0 <= items[i].start + 0.001 }) {
+            lanes[i] = lane
+            laneEnds[lane] = items[i].end
+        } else {
+            lanes[i] = laneEnds.count
+            laneEnds.append(items[i].end)
+        }
+    }
+    return lanes
 }
 
 // MARK: - Catalogs (all free)
@@ -528,6 +602,7 @@ extension AudioTrack {
                   sourceDuration: c.value("sourceDuration", 0.0))
         start = c.value("start", start)
         trimStart = c.value("trimStart", trimStart)
+        trimEnd = c.optionalValue("trimEnd")
         volume = c.value("volume", volume)
         fadeIn = c.value("fadeIn", fadeIn)
         fadeOut = c.value("fadeOut", fadeOut)
@@ -605,6 +680,17 @@ extension CapProject {
             overlays[i].opacity = min(max(overlays[i].opacity, 0), 1)
         }
         beats = beats.filter { $0 >= 0 }.sorted()
+        func cleanAudio(_ track: inout AudioTrack?) {
+            guard var t = track else { return }
+            t.start = max(0, t.start)
+            t.trimStart = max(0, t.trimStart)
+            if let end = t.trimEnd, end <= t.trimStart { t.trimEnd = nil }
+            t.speed = min(max(t.speed, 0.1), 10)
+            t.volume = min(max(t.volume, 0), 1.5)
+            track = t
+        }
+        cleanAudio(&music)
+        cleanAudio(&voice)
     }
 }
 

@@ -392,6 +392,35 @@ final class CapStore: ObservableObject {
         pushUndo()
         project.clips.swapAt(idx, target); save()
     }
+    // MARK: Timeline drags (caller pushes undo once at drag start;
+    // these apply per-frame without flooding the undo stack)
+    func replaceClip(_ clip: Clip) {
+        if let i = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            project.clips[i] = clip
+        } else if let i = project.overlayClips.firstIndex(where: { $0.id == clip.id }) {
+            project.overlayClips[i] = clip
+        } else { return }
+        playhead = min(max(playhead, 0), project.duration)
+        // No save per drag frame (disk write each); caller saves on end.
+    }
+    func replaceOverlay(_ overlay: Overlay) {
+        guard let i = project.overlays.firstIndex(where: { $0.id == overlay.id })
+        else { return }
+        project.overlays[i] = overlay
+        playhead = min(max(playhead, 0), project.duration)
+    }
+    func replaceAudio(voice: Bool, _ track: AudioTrack) {
+        if voice { project.voice = track } else { project.music = track }
+    }
+    /// Live reorder during a drag: move without pushing undo.
+    func moveClip(id: UUID, toIndex target: Int) {
+        guard let from = project.clips.firstIndex(where: { $0.id == id })
+        else { return }
+        let clamped = min(max(target, 0), project.clips.count - 1)
+        guard clamped != from else { return }
+        let clip = project.clips.remove(at: from)
+        project.clips.insert(clip, at: clamped)
+    }
     func applyToAllClips(_ change: (inout Clip) -> Void) {
         pushUndo()
         for i in project.clips.indices { change(&project.clips[i]) }

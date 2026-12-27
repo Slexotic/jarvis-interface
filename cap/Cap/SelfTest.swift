@@ -71,6 +71,19 @@ enum SelfTest {
 
         check("caption timeline map", abs(captionTimelineTime(
             source: 7, trimStart: 2, speed: 2, timelineStart: 3) - 5.5) < 0.001)
+        // Timeline gesture math: trim handles, snapping, lanes.
+        var tc = Clip(fileName: "t.mp4", name: "t", isImage: false, sourceDuration: 10)
+        tc.trimStart = 2; tc.trimEnd = 8; tc.speed = 2
+        tc.applyTrim(leftEdge: true, outputDelta: 0.5)
+        check("trim handle speed-scaled", abs(tc.trimStart - 3) < 0.001)
+        tc.reverse = true
+        tc.applyTrim(leftEdge: true, outputDelta: 0.5)
+        check("reverse trim handle edge", abs((tc.trimEnd ?? 0) - 7) < 0.001)
+        check("snap + lanes", snappedTime(2.05, targets: [2], threshold: 0.1) == 2
+              && timelineLanes([(0, 3), (1, 2), (3, 4)]) == [0, 1, 0])
+        var at = AudioTrack(fileName: "m.mp3", name: "m", sourceDuration: 20)
+        at.trimStart = 5; at.trimEnd = 15; at.speed = 2
+        check("audio trim duration", abs(at.duration - 5) < 0.001)
 
         // Pixel-level render checks. The old gate only checked a frame
         // was non-nil, which passed while screen-scale bitmaps put

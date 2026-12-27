@@ -222,22 +222,52 @@ struct EditorView: View {
     }
 
     // MARK: Timeline — clips, transition diamonds, overlay + audio rows, fixed playhead
+    // Gestures: drag empty/unselected area scrubs (snapping to clip
+    // edges/beats), pinch or +/- zooms, tap selects, tap selected
+    // opens its tools, dragging a selected item moves/reorders it,
+    // white edge handles on the selected item trim it.
+    @State private var dragOrigin: Double? = nil
+    @State private var zoomOrigin: Double? = nil
+    @State private var selectedAudioVoice: Bool? = nil  // nil none, false music, true voice
+    @State private var trimClipSnapshot: Clip? = nil
+    @State private var trimOverlaySnapshot: Overlay? = nil
+    @State private var trimAudioSnapshot: AudioTrack? = nil
+    @State private var moveClipSnapshot: Clip? = nil
+    @State private var moveOverlaySnapshot: Overlay? = nil
+    @State private var moveAudioSnapshot: AudioTrack? = nil
+    @State private var reorderOrigin: (id: UUID, start: Double, duration: Double)? = nil
+
+    private var snapThreshold: Double { 9 / max(1, pxPerSecond) }
+    private func snap(_ t: Double) -> Double {
+        snappedTime(t, targets: store.project.snapTargets,
+                    threshold: snapThreshold)
+    }
+    /// Snap a moving item by whichever edge (start or end) is closer
+    /// to a target.
+    private func snappedStart(_ start: Double, duration: Double) -> Double {
+        let byStart = snap(start)
+        let byEnd = snap(start + duration) - duration
+        return abs(byStart - start) <= abs(byEnd - start) ? byStart : byEnd
+    }
+    private func beginDrag() {
+        pause()
+        store.pushUndo()
+    }
+
     private var timeline: some View {
         GeometryReader { geo in
             let centerX = geo.size.width / 2
             ZStack(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ruler
-                        clipRow
-                        overlayRow
-                        audioRow
-                    }
-                    .padding(.leading, centerX)
-                    .padding(.trailing, centerX)
-                    .padding(.top, 6)
-                    .offset(x: -store.playhead * pxPerSecond)
+                VStack(alignment: .leading, spacing: 6) {
+                    ruler
+                    clipRow
+                    overlayRow
+                    audioRow
                 }
+                .padding(.leading, centerX)
+                .padding(.trailing, centerX)
+                .padding(.top, 6)
+                .offset(x: -store.playhead * pxPerSecond)
             }
             .overlay(alignment: .top) {
                 // Fixed white playhead line in the center.
@@ -245,6 +275,18 @@ struct EditorView: View {
                     .frame(maxHeight: .infinity)
                     .allowsHitTesting(false)
             }
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 6) {
+                    zoomButton("minus.magnifyingglass") {
+                        pxPerSecond = max(12, pxPerSecond / 1.5)
+                    }
+                    zoomButton("plus.magnifyingglass") {
+                        pxPerSecond = min(240, pxPerSecond * 1.5)
+                    }
+                }
+                .padding(8)
+            }
+            .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { value in
@@ -253,32 +295,52 @@ struct EditorView: View {
                             dragOrigin = store.playhead
                         }
                         let delta = -Double(value.translation.width) / pxPerSecond
-                        seek((dragOrigin ?? store.playhead) + delta)
+                        seek(snap((dragOrigin ?? store.playhead) + delta))
                     }
                     .onEnded { _ in dragOrigin = nil }
             )
-            
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        if zoomOrigin == nil { zoomOrigin = pxPerSecond }
+                        pxPerSecond = min(240, max(12,
+                            (zoomOrigin ?? pxPerSecond) * Double(value)))
+                    }
+                    .onEnded { _ in zoomOrigin = nil }
+            )
         }
         .frame(maxHeight: .infinity)
         .background(CapTheme.panel.opacity(0.55))
     }
-    @State private var dragOrigin: Double? = nil
+    private func zoomButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 13, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Circle()).foregroundColor(.white)
+        }
+    }
 
     private var ruler: some View {
         let duration = max(store.project.duration, 10)
+        // Tick spacing adapts to zoom so a long project at low zoom
+        // does not build thousands of tick views.
+        let step = pxPerSecond < 18 ? 10 : pxPerSecond < 36 ? 5
+            : pxPerSecond < 90 ? 2 : 1
+        let ticks = Array(stride(from: 0, through: Int(duration), by: step))
         return ZStack(alignment: .topLeading) {
-            ForEach(0...Int(duration), id: \.self) { sec in
+            ForEach(ticks, id: \.self) { sec in
                 VStack(spacing: 1) {
                     Rectangle().fill(Color.white.opacity(0.35))
-                        .frame(width: 1, height: sec % 5 == 0 ? 9 : 5)
-                    if sec % 5 == 0 {
+                        .frame(width: 1, height: sec % (step * 5) == 0 ? 9 : 5)
+                    if sec % (step * 5) == 0 {
                         Text("\(sec)s").font(.system(size: 8))
                             .foregroundColor(CapTheme.textDim)
                     }
                 }
                 .offset(x: Double(sec) * pxPerSecond)
             }
-            ForEach(store.project.beats, id: \.self) { beat in
+            ForEach(Array(store.project.beats.enumerated()), id: \.offset) { _, beat in
                 Circle().fill(CapTheme.accent).frame(width: 5, height: 5)
                     .offset(x: beat * pxPerSecond - 2, y: 14)
             }
@@ -286,9 +348,33 @@ struct EditorView: View {
         .frame(width: duration * pxPerSecond, height: 22, alignment: .topLeading)
     }
 
+    /// White trim handle centered on an item edge. Dragging reports
+    /// output-seconds delta from drag start.
+    private func trimHandle(left: Bool, height: CGFloat,
+                            onDrag: @escaping (Double) -> Void,
+                            onEnd: @escaping () -> Void) -> some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(Color.white)
+            .frame(width: 14, height: height)
+            .overlay {
+                Image(systemName: left ? "chevron.compact.left"
+                                       : "chevron.compact.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.black)
+            }
+            .contentShape(Rectangle())
+            .offset(x: left ? -7 : 7)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { onDrag(Double($0.translation.width) / pxPerSecond) }
+                    .onEnded { _ in onEnd() }
+            )
+    }
+
     private var clipRow: some View {
         HStack(spacing: 0) {
             ForEach(Array(store.project.clips.enumerated()), id: \.element.id) { index, clip in
+                let selected = store.selectedClipID == clip.id
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(LinearGradient(colors: [CapTheme.clipBlue,
@@ -314,17 +400,65 @@ struct EditorView: View {
                         }
                     }
                     .padding(6)
-                    if store.selectedClipID == clip.id {
+                    if selected {
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Color.white, lineWidth: 2.5)
                     }
                 }
-                .frame(width: max(34, clip.duration * pxPerSecond), height: 62)
-                .onTapGesture {
-                    store.selectedClipID = clip.id
-                    store.selectedOverlayID = nil
-                    seek(store.project.clipStart(index))
+                // Exact width: a minimum width shifted every later
+                // clip off the ruler/playhead for short clips.
+                .frame(width: max(2, clip.duration * pxPerSecond), height: 62)
+                .clipped()
+                .overlay(alignment: .leading) {
+                    if selected {
+                        trimHandle(left: true, height: 62,
+                                   onDrag: { trimMainClip(clip, index: index,
+                                                          left: true, delta: $0) },
+                                   onEnd: endTrim)
+                    }
                 }
+                .overlay(alignment: .trailing) {
+                    if selected {
+                        trimHandle(left: false, height: 62,
+                                   onDrag: { trimMainClip(clip, index: index,
+                                                          left: false, delta: $0) },
+                                   onEnd: endTrim)
+                    }
+                }
+                .zIndex(selected ? 2 : 0)
+                .onTapGesture {
+                    if selected {
+                        activeTool = .edit
+                    } else {
+                        store.selectedClipID = clip.id
+                        store.selectedOverlayID = nil
+                        selectedAudioVoice = nil
+                        store.status = "Drag to reorder · edges trim · tap again for tools"
+                    }
+                }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            if reorderOrigin?.id != clip.id {
+                                beginDrag()
+                                reorderOrigin = (clip.id,
+                                                 store.project.clipStart(index),
+                                                 clip.duration)
+                            }
+                            guard let origin = reorderOrigin else { return }
+                            let center = origin.start + origin.duration / 2
+                                + Double(value.translation.width) / pxPerSecond
+                            var target = 0
+                            for (i, other) in store.project.clips.enumerated()
+                            where other.id != clip.id {
+                                let otherCenter = store.project.clipStart(i)
+                                    + other.duration / 2
+                                if otherCenter < center { target += 1 }
+                            }
+                            store.moveClip(id: clip.id, toIndex: target)
+                        }
+                        .onEnded { _ in reorderOrigin = nil; store.save() },
+                    including: selected ? .all : .none)
                 // Transition diamond between clips (overlay, no layout width).
                 if index < store.project.clips.count - 1 {
                     Button {
@@ -347,6 +481,7 @@ struct EditorView: View {
                     }
                     .offset(x: -13)
                     .frame(width: 0)
+                    .zIndex(3)
                 }
             }
             Button { showPhotoPicker = true } label: {
@@ -363,33 +498,108 @@ struct EditorView: View {
         }
     }
 
+    private func trimMainClip(_ clip: Clip, index: Int, left: Bool, delta: Double) {
+        if trimClipSnapshot?.id != clip.id {
+            beginDrag()
+            trimClipSnapshot = clip
+        }
+        guard let snapshot = trimClipSnapshot else { return }
+        var adjusted = delta
+        let start = store.project.clipStart(index)
+        if left {
+            adjusted = snap(start + delta) - start
+        } else {
+            adjusted = snap(start + snapshot.duration + delta)
+                - (start + snapshot.duration)
+        }
+        var copy = snapshot
+        copy.applyTrim(leftEdge: left, outputDelta: adjusted)
+        store.replaceClip(copy)
+    }
+    private func endTrim() {
+        trimClipSnapshot = nil
+        trimOverlaySnapshot = nil
+        trimAudioSnapshot = nil
+        store.save()
+    }
+
     private var overlayRow: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(store.project.overlayClips) { clip in
+        // Overlapping overlays get separate lanes instead of hiding
+        // each other in one row.
+        let items = store.project.overlayClips.map {
+                (start: $0.startTime, end: $0.startTime + $0.duration)
+            } + store.project.overlays.map { (start: $0.start, end: $0.end) }
+        let lanes = timelineLanes(items)
+        let laneCount = max(1, (lanes.max() ?? 0) + 1)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(store.project.overlayClips.enumerated()),
+                    id: \.element.id) { i, clip in
+                let selected = store.selectedClipID == clip.id
                 HStack(spacing: 3) {
                     Image(systemName: "square.stack.3d.up").font(.system(size: 9))
                     Text(clip.name).font(.system(size: 10)).lineLimit(1)
                 }
                 .padding(.horizontal, 6)
-                .frame(width: max(34, clip.duration * pxPerSecond), height: 26,
+                .frame(width: max(2, clip.duration * pxPerSecond), height: 26,
                        alignment: .leading)
                 .background(Color.blue.opacity(0.9))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipped()
                 .overlay {
-                    if store.selectedClipID == clip.id {
+                    if selected {
                         RoundedRectangle(cornerRadius: 6)
                             .stroke(Color.white, lineWidth: 2)
                     }
                 }
-                .offset(x: clip.startTime * pxPerSecond)
-                .onTapGesture {
-                    store.selectedClipID = clip.id
-                    store.selectedOverlayID = nil
-                    seek(clip.startTime)
-                    activeTool = .edit
+                .overlay(alignment: .leading) {
+                    if selected {
+                        trimHandle(left: true, height: 26,
+                                   onDrag: { trimOverlayClip(clip, left: true, delta: $0) },
+                                   onEnd: endTrim)
+                    }
                 }
+                .overlay(alignment: .trailing) {
+                    if selected {
+                        trimHandle(left: false, height: 26,
+                                   onDrag: { trimOverlayClip(clip, left: false, delta: $0) },
+                                   onEnd: endTrim)
+                    }
+                }
+                .offset(x: clip.startTime * pxPerSecond,
+                        y: CGFloat(lanes[i]) * 28)
+                .zIndex(selected ? 2 : 0)
+                .onTapGesture {
+                    if selected {
+                        activeTool = .edit
+                    } else {
+                        store.selectedClipID = clip.id
+                        store.selectedOverlayID = nil
+                        selectedAudioVoice = nil
+                        store.status = "Drag to move · edges trim · tap again for tools"
+                    }
+                }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            if moveClipSnapshot?.id != clip.id {
+                                beginDrag()
+                                moveClipSnapshot = clip
+                            }
+                            guard let snapshot = moveClipSnapshot else { return }
+                            var copy = snapshot
+                            let raw = snapshot.startTime
+                                + Double(value.translation.width) / pxPerSecond
+                            copy.startTime = min(
+                                max(0, snappedStart(raw, duration: snapshot.duration)),
+                                max(0, store.project.duration - 0.1))
+                            store.replaceClip(copy)
+                        }
+                        .onEnded { _ in moveClipSnapshot = nil; store.save() },
+                    including: selected ? .all : .none)
             }
-            ForEach(store.project.overlays) { overlay in
+            ForEach(Array(store.project.overlays.enumerated()),
+                    id: \.element.id) { i, overlay in
+                let selected = store.selectedOverlayID == overlay.id
                 HStack(spacing: 3) {
                     Image(systemName: overlay.kind == .text || overlay.kind == .caption
                           ? "textformat" : "face.smiling")
@@ -398,39 +608,124 @@ struct EditorView: View {
                         .font(.system(size: 10)).lineLimit(1)
                 }
                 .padding(.horizontal, 6)
-                .frame(width: max(34, overlay.duration * pxPerSecond), height: 26,
+                .frame(width: max(2, overlay.duration * pxPerSecond), height: 26,
                        alignment: .leading)
                 .background(overlay.kind == .caption ? Color.orange.opacity(0.85)
                             : Color.purple.opacity(0.85))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipped()
                 .overlay {
-                    if store.selectedOverlayID == overlay.id {
+                    if selected {
                         RoundedRectangle(cornerRadius: 6)
                             .stroke(Color.white, lineWidth: 2)
                     }
                 }
-                .offset(x: overlay.start * pxPerSecond)
-                .onTapGesture {
-                    store.selectedOverlayID = overlay.id
-                    store.selectedClipID = nil
-                    seek(overlay.start)
-                    activeTool = overlay.kind == .sticker ? .stickers : .text
+                .overlay(alignment: .leading) {
+                    if selected {
+                        trimHandle(left: true, height: 26,
+                                   onDrag: { trimOverlay(overlay, left: true, delta: $0) },
+                                   onEnd: endTrim)
+                    }
                 }
+                .overlay(alignment: .trailing) {
+                    if selected {
+                        trimHandle(left: false, height: 26,
+                                   onDrag: { trimOverlay(overlay, left: false, delta: $0) },
+                                   onEnd: endTrim)
+                    }
+                }
+                .offset(x: overlay.start * pxPerSecond,
+                        y: CGFloat(lanes[store.project.overlayClips.count + i]) * 28)
+                .zIndex(selected ? 2 : 0)
+                .onTapGesture {
+                    if selected {
+                        activeTool = overlay.kind == .sticker ? .stickers : .text
+                    } else {
+                        store.selectedOverlayID = overlay.id
+                        store.selectedClipID = nil
+                        selectedAudioVoice = nil
+                        store.status = "Drag to move · edges trim · tap again for tools"
+                    }
+                }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            if moveOverlaySnapshot?.id != overlay.id {
+                                beginDrag()
+                                moveOverlaySnapshot = overlay
+                            }
+                            guard let snapshot = moveOverlaySnapshot else { return }
+                            var copy = snapshot
+                            let raw = snapshot.start
+                                + Double(value.translation.width) / pxPerSecond
+                            copy.start = min(
+                                max(0, snappedStart(raw, duration: snapshot.duration)),
+                                max(0, store.project.duration - snapshot.duration))
+                            store.replaceOverlay(copy)
+                        }
+                        .onEnded { _ in moveOverlaySnapshot = nil; store.save() },
+                    including: selected ? .all : .none)
             }
         }
-        .frame(width: max(10, store.project.duration * pxPerSecond), height: 28,
+        .frame(width: max(10, store.project.duration * pxPerSecond),
+               height: CGFloat(laneCount) * 28,
                alignment: .topLeading)
+    }
+
+    private func trimOverlayClip(_ clip: Clip, left: Bool, delta: Double) {
+        if trimClipSnapshot?.id != clip.id {
+            beginDrag()
+            trimClipSnapshot = clip
+        }
+        guard let snapshot = trimClipSnapshot else { return }
+        var adjusted = delta
+        if left {
+            adjusted = max(snap(snapshot.startTime + delta) - snapshot.startTime,
+                           -snapshot.startTime)
+        } else {
+            let end = snapshot.startTime + snapshot.duration
+            adjusted = snap(end + delta) - end
+        }
+        var copy = snapshot
+        copy.applyTrim(leftEdge: left, outputDelta: adjusted)
+        if left {
+            // Right edge stays put while the left edge moves.
+            copy.startTime = max(0, snapshot.startTime
+                                 + (snapshot.duration - copy.duration))
+        }
+        store.replaceClip(copy)
+    }
+    private func trimOverlay(_ overlay: Overlay, left: Bool, delta: Double) {
+        if trimOverlaySnapshot?.id != overlay.id {
+            beginDrag()
+            trimOverlaySnapshot = overlay
+        }
+        guard let snapshot = trimOverlaySnapshot else { return }
+        var copy = snapshot
+        if left {
+            let newStart = min(
+                max(0, snap(snapshot.start + delta)),
+                snapshot.end - 0.2)
+            copy.start = newStart
+            copy.duration = snapshot.end - newStart
+        } else {
+            let newEnd = min(
+                max(snapshot.start + 0.2, snap(snapshot.end + delta)),
+                max(snapshot.start + 0.2, store.project.duration))
+            copy.duration = newEnd - snapshot.start
+        }
+        store.replaceOverlay(copy)
     }
 
     private var audioRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let music = store.project.music {
-                audioBar(icon: "music.note", name: music.name,
-                         start: music.start, color: Color.teal.opacity(0.85))
+                audioBar(track: music, voice: false,
+                         icon: "music.note", color: Color.teal.opacity(0.85))
             }
             if let voice = store.project.voice {
-                audioBar(icon: "mic.fill", name: voice.name,
-                         start: voice.start, color: Color.green.opacity(0.8))
+                audioBar(track: voice, voice: true,
+                         icon: "mic.fill", color: Color.green.opacity(0.8))
             }
             if store.project.music == nil && store.project.voice == nil {
                 Button { activeTool = .audio } label: {
@@ -443,10 +738,16 @@ struct EditorView: View {
             }
         }
     }
-    private func audioBar(icon: String, name: String, start: Double, color: Color) -> some View {
-        HStack(spacing: 4) {
+    private func audioBar(track: AudioTrack, voice: Bool,
+                          icon: String, color: Color) -> some View {
+        let selected = selectedAudioVoice == voice
+        // Exact audible length: the bar used to span the whole project
+        // regardless of the track's real duration/trim.
+        let audible = min(track.duration,
+                          max(0, store.project.duration - track.start))
+        return HStack(spacing: 4) {
             Image(systemName: icon).font(.system(size: 10))
-            Text(name).font(.system(size: 10)).lineLimit(1)
+            Text(track.name).font(.system(size: 10)).lineLimit(1)
             // Waveform-ish bars.
             HStack(spacing: 1.5) {
                 ForEach(0..<24, id: \.self) { i in
@@ -456,11 +757,88 @@ struct EditorView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(width: max(80, store.project.duration * pxPerSecond), height: 26,
+        .frame(width: max(2, audible * pxPerSecond), height: 26,
                alignment: .leading)
         .background(color)
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .offset(x: start * pxPerSecond)
+        .clipped()
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.white, lineWidth: 2)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if selected {
+                trimHandle(left: true, height: 26,
+                           onDrag: { trimAudio(track, voice: voice, left: true, delta: $0) },
+                           onEnd: endTrim)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if selected {
+                trimHandle(left: false, height: 26,
+                           onDrag: { trimAudio(track, voice: voice, left: false, delta: $0) },
+                           onEnd: endTrim)
+            }
+        }
+        .offset(x: track.start * pxPerSecond)
+        .zIndex(selected ? 2 : 0)
+        .onTapGesture {
+            if selected {
+                activeTool = .audio
+            } else {
+                selectedAudioVoice = voice
+                store.selectedClipID = nil
+                store.selectedOverlayID = nil
+                store.status = "Drag to move · edges trim · tap again for tools"
+            }
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    if moveAudioSnapshot == nil {
+                        beginDrag()
+                        moveAudioSnapshot = track
+                    }
+                    guard let snapshot = moveAudioSnapshot else { return }
+                    var copy = snapshot
+                    let raw = snapshot.start
+                        + Double(value.translation.width) / pxPerSecond
+                    copy.start = min(
+                        max(0, snappedStart(raw, duration: snapshot.duration)),
+                        max(0, store.project.duration - 0.1))
+                    store.replaceAudio(voice: voice, copy)
+                }
+                .onEnded { _ in moveAudioSnapshot = nil; store.save() },
+            including: selected ? .all : .none)
+    }
+    private func trimAudio(_ track: AudioTrack, voice: Bool,
+                           left: Bool, delta: Double) {
+        if trimAudioSnapshot == nil {
+            beginDrag()
+            trimAudioSnapshot = track
+        }
+        guard let snapshot = trimAudioSnapshot else { return }
+        var copy = snapshot
+        let speed = max(0.1, snapshot.speed)
+        if left {
+            let targetStart = max(0, snap(snapshot.start + delta))
+            let wantedTrim = snapshot.trimStart
+                + (targetStart - snapshot.start) * speed
+            copy.trimStart = min(
+                max(0, wantedTrim),
+                (snapshot.trimEnd ?? snapshot.sourceDuration) - 0.2)
+            copy.start = snapshot.start
+                + (copy.trimStart - snapshot.trimStart) / speed
+        } else {
+            let targetEnd = snap(snapshot.end + delta)
+            let wantedEnd = (snapshot.trimEnd ?? snapshot.sourceDuration)
+                + (targetEnd - snapshot.end) * speed
+            copy.trimEnd = max(min(snapshot.sourceDuration, wantedEnd),
+                               snapshot.trimStart + 0.2)
+        }
+        store.replaceAudio(voice: voice, copy)
     }
 
     // MARK: Bottom tool row
@@ -487,7 +865,18 @@ struct EditorView: View {
     }
 
     // MARK: Playback / preview rendering
+    @State private var renderInFlight = false
+    @State private var renderPending = false
     private func renderPreview() {
+        // Coalesce: scrubbing/trimming fires this per drag frame and
+        // the renderer serializes on a lock, so queueing every frame
+        // built a backlog of stale previews that lagged the finger.
+        // Render one, then render only the latest state once more.
+        if renderInFlight {
+            renderPending = true
+            return
+        }
+        renderInFlight = true
         renderGeneration += 1
         let generation = renderGeneration
         let project = store.project
@@ -501,6 +890,11 @@ struct EditorView: View {
                 }
             await MainActor.run {
                 if generation == renderGeneration { previewImage = image }
+                renderInFlight = false
+                if renderPending {
+                    renderPending = false
+                    renderPreview()
+                }
             }
         }
     }

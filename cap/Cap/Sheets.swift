@@ -343,6 +343,37 @@ struct AudioSheet: View {
                     else { store.project.music?.start = v }
                     store.save()
                 }), range: 0...max(1, store.project.duration), format: "%.1fs")
+            let track = isVoice ? store.project.voice : store.project.music
+            if let track, track.sourceDuration > 0.4 {
+                CapSlider(title: "Trim start", value: Binding(
+                    get: { track.trimStart },
+                    set: { v in
+                        if isVoice {
+                            store.project.voice?.trimStart =
+                                min(v, (store.project.voice?.trimEnd
+                                        ?? track.sourceDuration) - 0.2)
+                        } else {
+                            store.project.music?.trimStart =
+                                min(v, (store.project.music?.trimEnd
+                                        ?? track.sourceDuration) - 0.2)
+                        }
+                        store.save()
+                    }), range: 0...max(0.1, track.sourceDuration - 0.2),
+                    format: "%.1fs")
+                CapSlider(title: "Trim end", value: Binding(
+                    get: { track.trimEnd ?? track.sourceDuration },
+                    set: { v in
+                        if isVoice {
+                            store.project.voice?.trimEnd =
+                                max(v, (store.project.voice?.trimStart ?? 0) + 0.2)
+                        } else {
+                            store.project.music?.trimEnd =
+                                max(v, (store.project.music?.trimStart ?? 0) + 0.2)
+                        }
+                        store.save()
+                    }), range: 0.2...max(0.3, track.sourceDuration),
+                    format: "%.1fs")
+            }
         }
     }
     private func splitAtBeats() {

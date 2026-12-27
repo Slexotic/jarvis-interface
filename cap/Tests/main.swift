@@ -82,5 +82,55 @@ let templatedBack = (try? JSONEncoder().encode(templated)).flatMap {
 }
 check("pending template roundtrip",
       templatedBack?.pendingTemplate == "Glow Edit")
+// Timeline trim math (drag handles): speed scaling, reverse edges,
+// source bounds, minimum span.
+var trimClip = Clip(fileName: "t.mp4", name: "t", isImage: false, sourceDuration: 10)
+trimClip.trimStart = 2; trimClip.trimEnd = 8; trimClip.speed = 2
+trimClip.applyTrim(leftEdge: true, outputDelta: 0.5)
+check("trim left speed-scaled", abs(trimClip.trimStart - 3) < 0.001
+      && abs(trimClip.duration - 2.5) < 0.001)
+trimClip.applyTrim(leftEdge: false, outputDelta: -0.5)
+check("trim right speed-scaled", abs((trimClip.trimEnd ?? 0) - 7) < 0.001)
+trimClip.applyTrim(leftEdge: true, outputDelta: -100)
+check("trim left clamps to source", trimClip.trimStart == 0)
+trimClip.applyTrim(leftEdge: false, outputDelta: 100)
+check("trim right clamps to source", (trimClip.trimEnd ?? 0) == 10)
+trimClip.applyTrim(leftEdge: true, outputDelta: 100)
+check("trim min span", abs(trimClip.sourceSpan - 0.2) < 0.001)
+var revClip = Clip(fileName: "r.mp4", name: "r", isImage: false, sourceDuration: 10)
+revClip.trimStart = 2; revClip.trimEnd = 8; revClip.reverse = true
+revClip.applyTrim(leftEdge: true, outputDelta: 1)
+check("reverse left trims end", abs((revClip.trimEnd ?? 0) - 7) < 0.001
+      && revClip.trimStart == 2)
+revClip.applyTrim(leftEdge: false, outputDelta: -1)
+check("reverse right trims start", abs(revClip.trimStart - 3) < 0.001)
+var freezeClip = Clip(fileName: "fz.mp4", name: "fz", isImage: false, sourceDuration: 10)
+freezeClip.trimStart = 2; freezeClip.trimEnd = 5; freezeClip.freeze = true
+freezeClip.speed = 4
+freezeClip.applyTrim(leftEdge: false, outputDelta: 1)
+check("freeze trim 1:1", abs((freezeClip.trimEnd ?? 0) - 6) < 0.001
+      && abs(freezeClip.duration - 4) < 0.001)
+// Snapping + lanes + audio trim duration.
+check("snap within threshold",
+      snappedTime(2.05, targets: [0, 2, 5], threshold: 0.1) == 2)
+check("snap outside threshold",
+      snappedTime(2.3, targets: [0, 2, 5], threshold: 0.1) == 2.3)
+check("lanes overlap stack",
+      timelineLanes([(0, 3), (1, 2), (3, 4), (1.5, 5)]) == [0, 1, 0, 2])
+var track = AudioTrack(fileName: "m.mp3", name: "m", sourceDuration: 20)
+track.start = 2; track.trimStart = 5; track.trimEnd = 15; track.speed = 2
+check("audio duration trimmed+sped", abs(track.duration - 5) < 0.001
+      && abs(track.end - 7) < 0.001)
+let trackBack = (try? JSONEncoder().encode(track)).flatMap {
+    try? JSONDecoder().decode(AudioTrack.self, from: $0)
+}
+check("audio trimEnd roundtrip", trackBack?.trimEnd == 15)
+var snapProject = CapProject()
+snapProject.clips = [Clip(fileName: "a.mp4", name: "a", isImage: false, sourceDuration: 4)]
+snapProject.beats = [1.5]
+check("snap targets include beats+edges",
+      snapProject.snapTargets.contains(1.5)
+      && snapProject.snapTargets.contains(0)
+      && snapProject.snapTargets.contains(4))
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")
