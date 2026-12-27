@@ -216,7 +216,7 @@ struct EditorView: View {
     private var timeline: some View {
         GeometryReader { geo in
             let centerX = geo.size.width / 2
-            ScrollView(.horizontal, showsIndicators: false) {
+            ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 6) {
                         ruler
@@ -227,6 +227,7 @@ struct EditorView: View {
                     .padding(.leading, centerX)
                     .padding(.trailing, centerX)
                     .padding(.top, 6)
+                    .offset(x: -store.playhead * pxPerSecond)
                 }
             }
             .overlay(alignment: .top) {

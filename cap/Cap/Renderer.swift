@@ -534,6 +534,7 @@ final class CapRenderer {
         }
 
         let size = canvas.size
+        let unit = size.width / 1080
         let renderer = UIGraphicsImageRenderer(size: size)
         let ui = renderer.image { ctx in
             let cg = ctx.cgContext
@@ -548,7 +549,7 @@ final class CapRenderer {
             case .sticker:
                 if o.symbol.hasPrefix("emoji:") {
                     let emoji = String(o.symbol.dropFirst(6))
-                    let font = UIFont.systemFont(ofSize: CGFloat(o.fontSize * 1.6))
+                    let font = UIFont.systemFont(ofSize: CGFloat(o.fontSize * 1.6) * unit)
                     let attrs: [NSAttributedString.Key: Any] = [.font: font]
                     let bounds = (emoji as NSString).size(withAttributes: attrs)
                     (emoji as NSString).draw(at: CGPoint(x: -bounds.width / 2,
@@ -556,11 +557,11 @@ final class CapRenderer {
                                              withAttributes: attrs)
                 } else if let symbol = UIImage(systemName: o.symbol)?
                     .withTintColor(Self.color(o.colorHex), renderingMode: .alwaysOriginal) {
-                    let side = CGFloat(o.fontSize * 1.8)
+                    let side = CGFloat(o.fontSize * 1.8) * unit
                     symbol.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
                 }
             case .shape:
-                let side = CGFloat(o.fontSize * 2.2)
+                let side = CGFloat(o.fontSize * 2.2) * unit
                 let rect = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
                 Self.color(o.colorHex).setFill()
                 switch o.symbol {
@@ -581,7 +582,7 @@ final class CapRenderer {
                     UIBezierPath(roundedRect: rect, cornerRadius: 24).fill()
                 }
             case .text, .caption:
-                let font = Self.font(name: o.fontName, size: CGFloat(o.fontSize))
+                let font = Self.font(name: o.fontName, size: CGFloat(o.fontSize) * unit)
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
                 var attrs: [NSAttributedString.Key: Any] = [
@@ -592,7 +593,7 @@ final class CapRenderer {
                 ]
                 if o.strokeWidth > 0 {
                     attrs[.strokeColor] = Self.color(o.strokeHex)
-                    attrs[.strokeWidth] = -o.strokeWidth
+                    attrs[.strokeWidth] = -o.strokeWidth * Double(unit) * 100 / max(1, o.fontSize)
                 }
                 if o.shadow {
                     let shadow = NSShadow()
