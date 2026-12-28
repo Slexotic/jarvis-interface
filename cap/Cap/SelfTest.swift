@@ -442,6 +442,28 @@ enum SelfTest {
                                         sourceDuration: 1)]
             exportProject.music = AudioTrack(fileName: "selftest-tone.wav",
                                              name: "tone", sourceDuration: 1)
+            var extraTone = AudioTrack(fileName: "selftest-tone.wav",
+                                       name: "extra", sourceDuration: 1)
+            extraTone.volume = 0.5
+            exportProject.audioClips = [extraTone]
+            let audioBuilt = CapExporter.audioBuild(
+                project: exportProject, mediaURL: mediaURL)
+            check("extra audio clip in audio build segments=\(audioBuilt.segments.count)",
+                  audioBuilt.segments.count == 2)
+            var duckTestProject = exportProject
+            duckTestProject.duckMusic = true
+            var duckVoiceTrack = AudioTrack(
+                fileName: "selftest-tone.wav", name: "vo",
+                sourceDuration: 1)
+            duckVoiceTrack.volume = 0.5
+            duckTestProject.voice = duckVoiceTrack
+            let duckBuilt = CapExporter.audioBuild(
+                project: duckTestProject, mediaURL: mediaURL)
+            check("ducking on music+extra, not voice segments=\(duckBuilt.segments.count)",
+                  duckBuilt.segments.count == 3
+                  && duckBuilt.segments[0].duckIntervals.count == 1
+                  && duckBuilt.segments[1].duckIntervals.isEmpty
+                  && duckBuilt.segments[2].duckIntervals.count == 1)
             let previewFrame = CapRenderer.shared.frame(
                 project: exportProject, at: 0.5, scale: 0.25,
                 mediaURL: mediaURL)

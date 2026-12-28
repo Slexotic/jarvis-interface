@@ -381,5 +381,179 @@ check("sanitize sorts + dedupes keyframes",
       dupProject.clips[0].keyframes.count == 2
       && dupProject.clips[0].keyframes[0].time == 0
       && dupProject.clips[0].keyframes[1].scale == 2)
+// Stacked extra audio (cycle 15): legacy saves without audioClips
+// decode empty; extra clips roundtrip with ids; sanitize dedupes
+// ids, drops empty-file ghosts and clamps; snap targets and
+// hasContent include them.
+check("legacy audioClips empty", legacyProject?.audioClips.isEmpty == true)
+var stackProject = CapProject()
+stackProject.clips = [Clip(fileName: "a.mp4", name: "a", isImage: false,
+                           sourceDuration: 10)]
+var sfx = AudioTrack(fileName: "pop.wav", name: "Pop", sourceDuration: 1)
+sfx.start = 2
+var sfxDup = sfx
+sfxDup.name = "Pop again"
+sfxDup.start = 5
+stackProject.audioClips = [sfx, sfxDup,
+                           AudioTrack(fileName: "", name: "ghost",
+                                      sourceDuration: 1)]
+stackProject.sanitize()
+check("sanitize audioClips dedupe+drop ghost",
+      stackProject.audioClips.count == 2
+      && stackProject.audioClips[0].id != stackProject.audioClips[1].id)
+check("snap targets include extra audio",
+      stackProject.snapTargets.contains(2)
+      && stackProject.snapTargets.contains(6))
+let stackBack = (try? JSONEncoder().encode(stackProject)).flatMap {
+    try? JSONDecoder().decode(CapProject.self, from: $0)
+}
+check("audioClips roundtrip",
+      stackBack?.audioClips.count == 2
+      && stackBack?.audioClips.first?.id == stackProject.audioClips.first?.id
+      && stackBack?.audioClips.first?.start == 2)
+var onlyAudio = CapProject()
+onlyAudio.audioClips = [sfx]
+check("hasContent extra audio only", onlyAudio.hasContent)
+// Auto-ducking + caption sources (cycle 16).
+var duckProject = CapProject()
+duckProject.clips = [Clip(fileName: "a.mp4", name: "a", isImage: false,
+                          sourceDuration: 10)]
+var duckVoice = AudioTrack(fileName: "v.wav", name: "VO",
+                           sourceDuration: 3)
+duckVoice.start = 2
+var duckExtraVoice = AudioTrack(fileName: "tts.wav", name: "TTS",
+                                sourceDuration: 2)
+duckExtraVoice.start = 5.2  // 0.2s gap: merges with the voice span
+duckExtraVoice.isVoice = true
+var duckSfx = AudioTrack(fileName: "pop.wav", name: "Pop",
+                         sourceDuration: 1)
+duckSfx.start = 8
+duckProject.voice = duckVoice
+duckProject.audioClips = [duckExtraVoice, duckSfx]
+check("duck off by default", duckProject.duckIntervals.isEmpty)
+duckProject.duckMusic = true
+let duckSpans = duckProject.duckIntervals
+check("duck spans merge voice+extra voice, not sfx",
+      duckSpans.count == 1 && duckSpans[0].start == 2
+      && abs(duckSpans[0].end - 7.2) < 0.001)
+var silentVoice = duckProject
+silentVoice.voice?.volume = 0
+silentVoice.audioClips[0].volume = 0
+check("silent voice does not duck", silentVoice.duckIntervals.isEmpty)
+let envelope = audioEnvelopePoints(
+    start: 0, end: 10, fadeIn: 1, fadeOut: 1,
+    duckIntervals: [(start: 4, end: 6)], duckLevel: 0.25)
+func envelopeAt(_ t: Double) -> Double {
+    envelope.first { abs($0.time - t) < 0.001 }?.fraction ?? -1
+}
+check("envelope fade/duck/restore",
+      envelopeAt(0) == 0 && envelopeAt(1) == 1
+      && abs(envelopeAt(4) - 0.25) < 0.001
+      && abs(envelopeAt(6) - 0.25) < 0.001
+      && envelopeAt(6.25) == 1 && envelopeAt(10) == 0)
+let duckBack = (try? JSONEncoder().encode(duckProject)).flatMap {
+    try? JSONDecoder().decode(CapProject.self, from: $0)
+}
+check("duck settings + isVoice roundtrip",
+      duckBack?.duckMusic == true && duckBack?.duckLevel == 0.25
+      && duckBack?.audioClips.first?.isVoice == true
+      && duckBack?.audioClips.last?.isVoice == false)
+let captionOptions = captionSourceOptions(project: duckProject)
+check("caption sources voice, extra voice, audio, clip",
+      captionOptions.map(\.label)
+          == ["Voice: VO", "Voice: TTS", "Audio: Pop", "Clip: a"])
+var trimmedVoice = duckProject
+trimmedVoice.voice?.trimStart = 1
+trimmedVoice.voice?.trimEnd = 2
+check("caption source audible window",
+      captionSourceOptions(project: trimmedVoice).first?.sourceEnd == 2)
+// Split / merge (cycle 17).
+check("curve endpoints exact",
+      SpeedCurve.allCases.allSatisfy {
+          $0.map(0) == 0 && abs($0.map(1) - 1) < 0.0001
+      })
+var curveClip = Clip(fileName: "c.mp4", name: "c", isImage: false,
+                     sourceDuration: 10)
+curveClip.speedCurve = .montage
+curveClip.audioFadeIn = 1; curveClip.audioFadeOut = 1
+curveClip.animationIn = .fade; curveClip.animationOut = .fade
+curveClip.transition = .fade
+curveClip.keyframes = [Keyframe(time: 0, x: 0.2),
+                       Keyframe(time: 10, x: 0.8)]
+let curvePieces = splitClipPieces(curveClip, atLocalPoints: [5])
+check("curve split keeps exact spans",
+      curvePieces.count == 2
+      && abs(curvePieces[0].duration - 5) < 0.001
+      && abs(curvePieces[1].duration - 5) < 0.001
+      && abs(curvePieces[0].sourceSpan - 3) < 0.001
+      && abs(curvePieces[1].sourceSpan - 7) < 0.001)
+check("split fade/animation/transition ownership",
+      curvePieces[0].audioFadeIn == 1 && curvePieces[0].audioFadeOut == 0
+      && curvePieces[1].audioFadeIn == 0 && curvePieces[1].audioFadeOut == 1
+      && curvePieces[0].animationIn == .fade
+      && curvePieces[0].animationOut == AnimationKind.none
+      && curvePieces[1].animationIn == AnimationKind.none
+      && curvePieces[1].animationOut == .fade
+      && curvePieces[0].transition == TransitionKind.none
+      && curvePieces[1].transition == .fade)
+check("split keyframe boundary continuity",
+      abs(curvePieces[0].transform(atLocal: 5).x
+          - curveClip.transform(atLocal: 5).x) < 0.001
+      && abs(curvePieces[1].transform(atLocal: 0).x
+             - curveClip.transform(atLocal: 5).x) < 0.001
+      && abs(curvePieces[1].transform(atLocal: 5).x - 0.8) < 0.001)
+check("curve pieces do not merge (speeds differ)",
+      mergedClip(curvePieces[0], curvePieces[1]) == nil)
+var plainClip = Clip(fileName: "p.mp4", name: "p", isImage: false,
+                     sourceDuration: 10)
+plainClip.trimStart = 2; plainClip.trimEnd = 8; plainClip.speed = 2
+plainClip.audioFadeIn = 0.5; plainClip.audioFadeOut = 0.5
+let plainPieces = splitClipPieces(plainClip, atLocalPoints: [1, 2])
+check("multi split spans",
+      plainPieces.count == 3
+      && plainPieces.allSatisfy { abs($0.duration - 1) < 0.001 })
+let plainMerged = mergedClip(plainPieces[0], plainPieces[1])
+check("split then merge roundtrip",
+      plainMerged != nil
+      && abs((plainMerged?.duration ?? 0) - 2) < 0.001
+      && plainMerged?.trimStart == 2
+      && abs((plainMerged?.trimEnd ?? 0) - 6) < 0.001
+      && plainMerged?.audioFadeIn == 0.5
+      && plainMerged?.audioFadeOut == 0)
+var gapClip = plainPieces[1]
+gapClip.trimStart += 0.5
+check("merge rejects source gap",
+      mergedClip(plainPieces[0], gapClip) == nil)
+var lookClip = plainPieces[1]
+lookClip.filter = .warm
+check("merge rejects different look",
+      mergedClip(plainPieces[0], lookClip) == nil)
+var transClip = plainPieces[0]
+transClip.transition = .fade
+check("merge rejects transition on cut",
+      mergedClip(transClip, plainPieces[1]) == nil)
+var revClip = Clip(fileName: "r.mp4", name: "r", isImage: false,
+                   sourceDuration: 10)
+revClip.reverse = true
+let revPieces = splitClipPieces(revClip, atLocalPoints: [4])
+let revMerged = mergedClip(revPieces[0], revPieces[1])
+check("reverse split/merge roundtrip",
+      revPieces.count == 2
+      && abs(revPieces[0].duration - 4) < 0.001
+      && abs(revPieces[1].duration - 6) < 0.001
+      && revMerged != nil
+      && abs((revMerged?.duration ?? 0) - 10) < 0.001
+      && revMerged?.trimStart == 0)
+var freezeClip = Clip(fileName: "f2.mp4", name: "f2", isImage: false,
+                      sourceDuration: 10)
+freezeClip.trimStart = 3; freezeClip.trimEnd = 6; freezeClip.freeze = true
+let freezePieces = splitClipPieces(freezeClip, atLocalPoints: [1])
+let freezeMerged = mergedClip(freezePieces[0], freezePieces[1])
+check("freeze split/merge roundtrip",
+      freezePieces.count == 2
+      && abs(freezePieces[0].duration - 1) < 0.001
+      && abs(freezePieces[1].duration - 2) < 0.001
+      && freezeMerged != nil
+      && abs((freezeMerged?.duration ?? 0) - 3) < 0.001)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

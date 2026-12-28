@@ -6,7 +6,7 @@ Standard ~$9.99 mobile; premium templates/effects/transitions/music,
 auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 
 ## Core editor
-- Multi-track timeline, trim/split/merge/duplicate/delete/reorder — Cap: main track + overlay/text/sticker/caption rows + music + voice rows; split/duplicate/delete/reorder/trim/speed.
+- Multi-track timeline, trim/split/merge/duplicate/delete/reorder — Cap: main track + overlay/text/sticker/caption rows + music + voice rows; split (exact spans incl curve-speed, split-at-beats), merge with next (same source, contiguous, matching settings), duplicate/delete/reorder/trim/speed.
 - Keyframes (position/scale/rotation/opacity) — Cap: clips + overlays, add at playhead, interpolated; transform sliders (Edit/Keyframe/Text/Sticker) read/write the value at the playhead, writing a keyframe there when keyframes exist; clip position X/Y sliders included.
 - Speed: normal 0.1–10x, curve (Montage/Hero/Bullet/Flash/Ramp/Smooth), reverse, freeze — Cap: all.
 - Transitions library — Cap: 19 kinds, duration control, between-clip diamond.
@@ -18,8 +18,8 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable on the preview canvas (tap select, drag move with center guides, pinch scale, two-finger rotate, selection box; keyframed items get a keyframe at the playhead) plus sliders/keyframes. Transition audio crossfades over the overlap.
 - Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
 - Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
-- Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades — Cap: all; SFX synthesized in-app (pop/whoosh/riser/impact) instead of CapCut library.
-- Captions: auto captions (speech), caption styles, manual captions, SRT/WebVTT import/export, karaoke word-highlight captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets + manual captions + SRT/WebVTT file import (replaces captions) and export via share sheet + karaoke highlight (spoken word lights up, timing proportional to word length; not speech-aligned per word).
+- Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades, auto-ducking music under voice (level slider, preview+export) — Cap: all, plus stacked extra audio clips (SFX/second music/voiceover/TTS stack on their own lanes instead of replacing; timeline drag/trim + full controls each); SFX synthesized in-app (pop/whoosh/riser/impact/ding) instead of CapCut library.
+- Captions: auto captions (speech, source picker: voice/stacked voice/music/stacked audio/each clip), caption styles, manual captions, SRT/WebVTT import/export, karaoke word-highlight captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets + manual captions + SRT/WebVTT file import (replaces captions) and export via share sheet + karaoke highlight (spoken word lights up, timing proportional to word length; not speech-aligned per word).
 - Text-to-speech voices — Cap: system voices with a voice picker (current-language + English voices, persisted choice, preview button), rate/pitch, rendered to voice track; script-to-video uses the default voice.
 - Templates — Cap: own template presets (Beat Cut/Glow/Caption/Velocity/Cinematic) applying ratio/filter/effect/transition/text; NOT CapCut's template/asset/music library (copyrighted service content).
 - Auto cut / beat sync — Cap: split-at-beats, auto beat detection.

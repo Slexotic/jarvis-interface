@@ -30,6 +30,10 @@ final class CapExporter: ObservableObject {
         var fadeInTo = 1.0
         var fadeOutFrom = 1.0
         var fadeOutTo = 0.0
+        // Auto-ducking spans (project seconds) + level for music /
+        // stacked non-voice segments; empty = no ducking.
+        var duckIntervals: [(start: Double, end: Double)] = []
+        var duckLevel = 1.0
     }
     struct AudioBuild {
         var composition: AVMutableComposition
@@ -51,7 +55,9 @@ final class CapExporter: ObservableObject {
                        start: Double, speed: Double, volume: Double,
                        fadeIn: Double, fadeOut: Double,
                        fadeInFrom: Double = 0, fadeInTo: Double = 1,
-                       fadeOutFrom: Double = 1, fadeOutTo: Double = 0) {
+                       fadeOutFrom: Double = 1, fadeOutTo: Double = 0,
+                       duckIntervals: [(start: Double, end: Double)] = [],
+                       duckLevel: Double = 1) {
             guard volume > 0, sourceSpan > 0.05, start < project.duration else { return }
             let asset = AVURLAsset(url: mediaURL(fileName))
             guard let source = asset.tracks(withMediaType: .audio).first else { return }
@@ -92,7 +98,9 @@ final class CapExporter: ObservableObject {
                 fadeInFrom: min(max(fadeInFrom, 0), 1),
                 fadeInTo: min(max(fadeInTo, 0), 1),
                 fadeOutFrom: min(max(fadeOutFrom, 0), 1),
-                fadeOutTo: min(max(fadeOutTo, 0), 1)))
+                fadeOutTo: min(max(fadeOutTo, 0), 1),
+                duckIntervals: duckIntervals,
+                duckLevel: min(max(duckLevel, 0), 1)))
         }
 
         // Speed-curve clips: slice audio into segments that follow the
@@ -158,13 +166,34 @@ final class CapExporter: ObservableObject {
             guard !clip.isImage, !clip.muted, !clip.reverse, !clip.freeze else { continue }
             addClipAudio(clip, start: clip.startTime)
         }
-        for audio in [project.music, project.voice] {
-            guard let audio else { continue }
+        // Music, voice and every stacked extra audio clip. Music and
+        // stacked non-voice audio duck under voice when enabled;
+        // the voice slot and stacked voice takes never duck.
+        let duckSpans = project.duckIntervals
+        if let music = project.music {
+            addSource(fileName: music.fileName, trimStart: music.trimStart,
+                      sourceSpan: music.sourceSpan,
+                      start: music.start, speed: music.speed,
+                      volume: music.volume,
+                      fadeIn: music.fadeIn, fadeOut: music.fadeOut,
+                      duckIntervals: duckSpans,
+                      duckLevel: project.duckLevel)
+        }
+        if let voice = project.voice {
+            addSource(fileName: voice.fileName, trimStart: voice.trimStart,
+                      sourceSpan: voice.sourceSpan,
+                      start: voice.start, speed: voice.speed,
+                      volume: voice.volume,
+                      fadeIn: voice.fadeIn, fadeOut: voice.fadeOut)
+        }
+        for audio in project.audioClips {
             addSource(fileName: audio.fileName, trimStart: audio.trimStart,
                       sourceSpan: audio.sourceSpan,
                       start: audio.start, speed: audio.speed,
                       volume: audio.volume,
-                      fadeIn: audio.fadeIn, fadeOut: audio.fadeOut)
+                      fadeIn: audio.fadeIn, fadeOut: audio.fadeOut,
+                      duckIntervals: audio.isVoice ? [] : duckSpans,
+                      duckLevel: project.duckLevel)
         }
         return AudioBuild(composition: composition, segments: segments)
     }
@@ -183,29 +212,31 @@ final class CapExporter: ObservableObject {
         var params: [AVMutableAudioMixInputParameters] = []
         for (track, seg) in zip(tracks, segments) {
             let p = AVMutableAudioMixInputParameters(track: track)
-            let length = max(0.01, seg.end - seg.start)
-            let fadeIn = min(seg.fadeIn, length)
-            let fadeOut = min(seg.fadeOut, length - fadeIn)
-            if fadeIn > 0 {
-                p.setVolume(Float(seg.volume * seg.fadeInFrom),
-                            at: CMTime(seconds: seg.start, preferredTimescale: 600))
-                p.setVolumeRamp(
-                    fromStartVolume: Float(seg.volume * seg.fadeInFrom),
-                    toEndVolume: Float(seg.volume * seg.fadeInTo),
-                    timeRange: CMTimeRange(
-                        start: CMTime(seconds: seg.start, preferredTimescale: 600),
-                        duration: CMTime(seconds: fadeIn, preferredTimescale: 600)))
-            } else {
-                p.setVolume(Float(seg.volume),
-                            at: CMTime(seconds: seg.start, preferredTimescale: 600))
+            // One envelope (fades x ducking) as sequential ramps:
+            // separate fade and duck ramps would overlap and fight.
+            let points = audioEnvelopePoints(
+                start: seg.start, end: seg.end,
+                fadeIn: seg.fadeIn, fadeOut: seg.fadeOut,
+                fadeInFrom: seg.fadeInFrom, fadeInTo: seg.fadeInTo,
+                fadeOutFrom: seg.fadeOutFrom, fadeOutTo: seg.fadeOutTo,
+                duckIntervals: seg.duckIntervals,
+                duckLevel: seg.duckLevel)
+            if let first = points.first {
+                p.setVolume(Float(seg.volume * first.fraction),
+                            at: CMTime(seconds: first.time,
+                                       preferredTimescale: 600))
             }
-            if fadeOut > 0 {
+            for i in points.indices.dropFirst() {
+                let a = points[i - 1], b = points[i]
+                guard b.time - a.time > 0.001 else { continue }
                 p.setVolumeRamp(
-                    fromStartVolume: Float(seg.volume * seg.fadeOutFrom),
-                    toEndVolume: Float(seg.volume * seg.fadeOutTo),
+                    fromStartVolume: Float(seg.volume * a.fraction),
+                    toEndVolume: Float(seg.volume * b.fraction),
                     timeRange: CMTimeRange(
-                        start: CMTime(seconds: seg.end - fadeOut, preferredTimescale: 600),
-                        duration: CMTime(seconds: fadeOut, preferredTimescale: 600)))
+                        start: CMTime(seconds: a.time,
+                                      preferredTimescale: 600),
+                        duration: CMTime(seconds: b.time - a.time,
+                                         preferredTimescale: 600)))
             }
             params.append(p)
         }

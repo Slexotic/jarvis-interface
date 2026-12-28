@@ -276,7 +276,12 @@ final class CapStore: ObservableObject {
         } else { return }
         save()
     }
-    func updateClipDiscrete(_ change: (inout Clip) -> Void) { pushUndo(); updateClip(change) }
+    func updateClipDiscrete(_ change: (inout Clip) -> Void) {
+        // A discrete tap with nothing selected must not push an undo
+        // snapshot (and clear redo) for a change that never happens.
+        guard selectedClip != nil else { return }
+        pushUndo(); updateClip(change)
+    }
     func updateOverlay(_ change: (inout Overlay) -> Void) {
         guard let id = selectedOverlayID,
               let i = project.overlays.firstIndex(where: { $0.id == id }) else { return }
@@ -294,7 +299,10 @@ final class CapStore: ObservableObject {
         }
         save()
     }
-    func updateOverlayDiscrete(_ change: (inout Overlay) -> Void) { pushUndo(); updateOverlay(change) }
+    func updateOverlayDiscrete(_ change: (inout Overlay) -> Void) {
+        guard selectedOverlay != nil else { return }
+        pushUndo(); updateOverlay(change)
+    }
 
     // MARK: Import
     func copyIntoMedia(_ url: URL) throws -> String {
@@ -337,8 +345,13 @@ final class CapStore: ObservableObject {
         return true
     }
     @discardableResult
+    /// Add audio to the music/voice slot. With `stack` it always
+    /// lands as an extra stacked clip; with `stackIfOccupied` it
+    /// stacks instead of replacing an existing track (second
+    /// import / voiceover / TTS no longer destroys the first).
     func setMusic(fileName: String, name: String, voice: Bool = false,
-                  start: Double? = nil) async -> Bool {
+                  start: Double? = nil, stack: Bool = false,
+                  stackIfOccupied: Bool = false) async -> Bool {
         let generation = projectGeneration
         let asset = AVURLAsset(url: mediaURL(fileName))
         guard !asset.tracks(withMediaType: .audio).isEmpty,
@@ -353,6 +366,7 @@ final class CapStore: ObservableObject {
         }
         pushUndo()
         var track = AudioTrack(fileName: fileName, name: name, sourceDuration: dur)
+        track.isVoice = voice
         if let start {
             // Clamp inside the project: at/past the end the exporter
             // drops the track, so "added" would be inaudible.
@@ -361,6 +375,12 @@ final class CapStore: ObservableObject {
                 : max(0, start)
         }
         let replaced = voice ? project.voice : project.music
+        if stack || (stackIfOccupied && replaced != nil) {
+            project.audioClips.append(track)
+            save()
+            status = "\(name) added as extra audio"
+            return true
+        }
         if voice { project.voice = track } else { project.music = track }
         save()
         status = replaced.map { "\(name) replaced \($0.name) (undo to restore)" }
@@ -379,44 +399,45 @@ final class CapStore: ObservableObject {
         guard local > 0.15, local < clip.duration - 0.15 else {
             status = "Move playhead inside the clip to split"; return
         }
+        // splitClipPieces keeps each half's exact timeline span
+        // (curve-speed average speed, fades/animation/transition
+        // ownership, keyframe boundary continuity).
+        let pieces = splitClipPieces(clip, atLocalPoints: [local])
+        guard pieces.count == 2 else { return }
         pushUndo()
-        let cutSource = clip.sourceTime(atLocal: local)
-        var a = clip; var b = clip; b.id = UUID()
-        if clip.freeze {
-            // Freeze duration is its source span; split the span so the
-            // two frozen halves keep the original total duration.
-            a.trimEnd = a.trimStart + local
-            b.trimEnd = b.trimStart + (clip.duration - local)
-            a.keyframes = clip.keyframes.filter { $0.time <= local }
-            b.keyframes = clip.keyframes.filter { $0.time > local }.map {
-                var k = $0; k.time -= local; return k
+        project.clips[idx] = pieces[0]
+        project.clips.insert(pieces[1], at: idx + 1)
+        selectedClipID = pieces[1].id
+        save(); status = "Split"
+    }
+    /// Merge the selected main clip with the next one when they are
+    /// two halves of the same source with matching settings (the
+    /// inverse of Split). Says why when they cannot merge.
+    func mergeSelectedWithNext() {
+        guard let clip = selectedClip,
+              let idx = project.clips.firstIndex(where: { $0.id == clip.id }) else {
+            status = "Select a main clip to merge"; return
+        }
+        guard idx + 1 < project.clips.count else {
+            status = "No clip after this one to merge"; return
+        }
+        let next = project.clips[idx + 1]
+        guard let merged = mergedClip(clip, next) else {
+            if clip.transition != .none {
+                status = "Remove the transition between them to merge"
+            } else if clip.fileName != next.fileName {
+                status = "Merge needs two clips from the same source"
+            } else {
+                status = "Clips must touch in the source with matching speed and look to merge"
             }
-            a.animationOut = .none; b.animationIn = .none
-            a.transition = .none
-            project.clips[idx] = a
-            project.clips.insert(b, at: idx + 1)
-            selectedClipID = b.id
-            save(); status = "Split"
             return
         }
-        if clip.reverse {
-            a.trimStart = cutSource; a.trimEnd = clip.trimEnd ?? clip.sourceDuration
-            b.trimStart = clip.trimStart; b.trimEnd = cutSource
-        } else {
-            a.trimEnd = cutSource; b.trimStart = cutSource
-        }
-        a.speedCurve = .normal; b.speedCurve = .normal
-        a.freeze = false; b.freeze = false
-        a.keyframes = clip.keyframes.filter { $0.time <= local }
-        b.keyframes = clip.keyframes.filter { $0.time > local }.map {
-            var k = $0; k.time -= local; return k
-        }
-        a.animationOut = .none; b.animationIn = .none
-        a.transition = .none
-        project.clips[idx] = a
-        project.clips.insert(b, at: idx + 1)
-        selectedClipID = b.id
-        save(); status = "Split"
+        pushUndo()
+        project.clips[idx] = merged
+        project.clips.remove(at: idx + 1)
+        selectedClipID = merged.id
+        playhead = min(max(playhead, 0), project.duration)
+        save(); status = "Merged"
     }
     func duplicateSelected() {
         guard let clip = selectedClip,
@@ -476,6 +497,11 @@ final class CapStore: ObservableObject {
     func replaceAudio(voice: Bool, _ track: AudioTrack) {
         if voice { project.voice = track } else { project.music = track }
     }
+    func replaceAudioClip(_ track: AudioTrack) {
+        guard let i = project.audioClips.firstIndex(
+            where: { $0.id == track.id }) else { return }
+        project.audioClips[i] = track
+    }
     /// Live reorder during a drag: move without pushing undo.
     func moveClip(id: UUID, toIndex target: Int) {
         guard let from = project.clips.firstIndex(where: { $0.id == id })
@@ -486,6 +512,8 @@ final class CapStore: ObservableObject {
         project.clips.insert(clip, at: clamped)
     }
     func applyToAllClips(_ change: (inout Clip) -> Void) {
+        guard !project.clips.isEmpty || !project.overlayClips.isEmpty
+        else { status = "Add a clip first"; return }
         pushUndo()
         for i in project.clips.indices { change(&project.clips[i]) }
         // "All clips" includes PiP overlay clips; previously applying
@@ -500,15 +528,16 @@ final class CapStore: ObservableObject {
     /// clip and PiP overlay clips have no cuts, so neither gets one
     /// (apply-to-all previously stamped both, where it did nothing).
     func applyTransitionToAllCuts(kind: TransitionKind, duration: Double) {
+        guard project.clips.count > 1 else {
+            status = "Add another clip for a transition"; return
+        }
         pushUndo()
         for i in project.clips.indices.dropLast() {
             project.clips[i].transition = kind
             project.clips[i].transitionDuration = duration
         }
         save()
-        status = project.clips.count > 1
-            ? "Transition applied to all cuts"
-            : "Add another clip for a transition"
+        status = "Transition applied to all cuts"
     }
 
     @discardableResult

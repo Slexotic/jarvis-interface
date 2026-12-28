@@ -138,17 +138,21 @@ enum SpeedCurve: String, Codable, CaseIterable, Identifiable {
     /// Maps output progress 0...1 to source progress 0...1.
     func map(_ p: Double) -> Double {
         let x = min(max(p, 0), 1)
+        let mapped: Double
         switch self {
-        case .normal: return x
-        case .montage: return x < 0.5 ? x * 0.6 : 0.3 + (x - 0.5) * 1.4
-        case .hero: return x < 0.35 ? x * 1.6 : (x < 0.65 ? 0.56 + (x - 0.35) * 0.35 : 0.665 + (x - 0.65) * 0.96)
-        case .bullet: return x < 0.4 ? x * 1.5 : (x < 0.6 ? 0.6 + (x - 0.4) * 0.2 : 0.64 + (x - 0.6) * 0.9)
-        case .flashIn: return pow(x, 0.55)
-        case .flashOut: return pow(x, 1.8)
-        case .rampUp: return x * x * (3 - 2 * x) * 0.4 + x * x * 0.6
-        case .rampDown: return 1 - pow(1 - x, 2)
-        case .smooth: return x * x * (3 - 2 * x)
+        case .normal: mapped = x
+        case .montage: mapped = x < 0.5 ? x * 0.6 : 0.3 + (x - 0.5) * 1.4
+        case .hero: mapped = x < 0.35 ? x * 1.6 : (x < 0.65 ? 0.56 + (x - 0.35) * 0.35 : 0.665 + (x - 0.65) * 0.96)
+        case .bullet: mapped = x < 0.4 ? x * 1.5 : (x < 0.6 ? 0.6 + (x - 0.4) * 0.2 : 0.64 + (x - 0.6) * 0.9)
+        case .flashIn: mapped = pow(x, 0.55)
+        case .flashOut: mapped = pow(x, 1.8)
+        case .rampUp: mapped = x * x * (3 - 2 * x) * 0.4 + x * x * 0.6
+        case .rampDown: mapped = 1 - pow(1 - x, 2)
+        case .smooth: mapped = x * x * (3 - 2 * x)
         }
+        // Hero overshoots 1.0 by 0.001 at the end; never map past
+        // the trimmed source span.
+        return min(max(mapped, 0), 1)
     }
 }
 
@@ -289,7 +293,8 @@ struct Overlay: Codable, Identifiable, Equatable {
     var end: Double { start + duration }
 }
 
-struct AudioTrack: Codable, Equatable {
+struct AudioTrack: Codable, Identifiable, Equatable {
+    var id = UUID()
     var fileName: String
     var name: String
     var sourceDuration: Double
@@ -300,6 +305,10 @@ struct AudioTrack: Codable, Equatable {
     var fadeIn = 0.0
     var fadeOut = 0.0
     var speed = 1.0
+    /// Extra stacked clips only: true for voiceover/TTS takes, false
+    /// for music/SFX. Drives auto-ducking (voice ducks music) and
+    /// the auto-captions source picker ordering.
+    var isVoice = false
     var sourceSpan: Double {
         max(0, min(sourceDuration, trimEnd ?? sourceDuration) - trimStart)
     }
@@ -321,7 +330,17 @@ struct CapProject: Codable, Equatable {
     var overlays: [Overlay] = []
     var music: AudioTrack? = nil
     var voice: AudioTrack? = nil
+    /// Extra stacked audio (SFX, second music/voice takes). CapCut
+    /// allows many audio clips; with only music+voice slots every
+    /// SFX replaced the voiceover and a second import replaced the
+    /// music. These mix alongside music/voice in preview + export.
+    var audioClips: [AudioTrack] = []
     var beats: [Double] = []
+    /// Auto-ducking: music (and stacked non-voice audio) drops to
+    /// `duckLevel` of its volume while voice plays, in preview and
+    /// export. Off by default so old projects sound identical.
+    var duckMusic = false
+    var duckLevel = 0.25
     var pendingTemplate: String? = nil  // home template awaiting clips
     func overlap(after index: Int) -> Double {
         guard clips.indices.contains(index), index + 1 < clips.count,
@@ -360,6 +379,7 @@ struct CapProject: Codable, Equatable {
         for o in overlays { targets += [o.start, o.end] }
         if let music { targets += [music.start, music.end] }
         if let voice { targets += [voice.start, voice.end] }
+        for a in audioClips { targets += [a.start, a.end] }
         return targets.filter { $0 >= 0 && $0 <= duration }
     }
 }
@@ -453,6 +473,145 @@ func interpolateKeyframes(_ kfs: [Keyframe], at t: Double,
     return fallback
 }
 
+
+// MARK: - Split / merge clips
+
+/// Split a clip at output-local points (seconds from its start,
+/// strictly inside). Each piece keeps the exact timeline span the
+/// points define: a curve-speed clip's pieces get the average speed
+/// of their span, because resetting the curve at the old constant
+/// speed moved the cut off the playhead/beat (the source span a
+/// curve covers in half the time is not half the source). Audio
+/// fades belong to the whole clip (first piece keeps fade-in, last
+/// keeps fade-out; middle pieces used to fade at every cut), in/out
+/// animations likewise, the transition stays on the last piece, and
+/// keyframed pieces get boundary keyframes at the interpolated
+/// transform so the picture does not jump at the cut.
+func splitClipPieces(_ clip: Clip, atLocalPoints points: [Double]) -> [Clip] {
+    let cuts = Array(Set(points.filter {
+        $0 > 0.05 && $0 < clip.duration - 0.05
+    })).sorted()
+    guard !cuts.isEmpty else { return [clip] }
+    let bounds = [0.0] + cuts + [clip.duration]
+    var pieces: [Clip] = []
+    for i in 0..<(bounds.count - 1) {
+        let start = bounds[i], end = bounds[i + 1]
+        var piece = clip
+        piece.id = UUID()
+        if clip.freeze {
+            // Freeze duration is its source span; split the span so
+            // the frozen pieces keep the original total duration.
+            piece.trimEnd = piece.trimStart + (end - start)
+        } else if clip.reverse {
+            // Reversed playback shows the source end first; the
+            // first timeline piece owns the later source span.
+            piece.trimStart = clip.sourceTime(atLocal: end)
+            piece.trimEnd = clip.sourceTime(atLocal: start)
+        } else {
+            piece.trimStart = clip.sourceTime(atLocal: start)
+            piece.trimEnd = clip.sourceTime(atLocal: end)
+        }
+        piece.speedCurve = .normal
+        if !clip.freeze {
+            // Average speed over this span, so the piece lasts
+            // exactly end-start (clamped to the supported range).
+            piece.speed = min(max(piece.sourceSpan / max(0.05, end - start),
+                                  0.1), 10)
+        }
+        if i > 0 {
+            piece.animationIn = .none
+            piece.audioFadeIn = 0
+        }
+        if i < bounds.count - 2 {
+            piece.animationOut = .none
+            piece.audioFadeOut = 0
+            piece.transition = .none
+        }
+        if clip.keyframes.isEmpty {
+            piece.keyframes = []
+        } else {
+            piece.keyframes = clip.keyframes
+                .filter { $0.time > start && $0.time < end }
+                .map { var k = $0; k.time -= start; return k }
+            let head = clip.transform(atLocal: start)
+            upsertKeyframe(&piece.keyframes, at: 0, x: head.x, y: head.y,
+                           scale: head.scale, rotation: head.rotation,
+                           opacity: head.opacity)
+            let tail = clip.transform(atLocal: end)
+            upsertKeyframe(&piece.keyframes, at: end - start,
+                           x: tail.x, y: tail.y, scale: tail.scale,
+                           rotation: tail.rotation, opacity: tail.opacity)
+        }
+        pieces.append(piece)
+    }
+    return pieces
+}
+
+/// Merge two adjacent main-track clips back into one, or nil when
+/// they cannot merge without changing the edit: different source,
+/// non-contiguous trims, different speed/curve/reverse/freeze or
+/// look/audio settings, or a transition on the cut between them
+/// (merging would remove its overlap and shift everything after).
+/// Inverse of splitClipPieces for the common split-then-merge case.
+func mergedClip(_ a: Clip, _ b: Clip) -> Clip? {
+    guard a.fileName == b.fileName, a.isImage == b.isImage,
+          a.sourceDuration == b.sourceDuration,
+          a.reverse == b.reverse, a.freeze == b.freeze,
+          a.speedCurve == .normal, b.speedCurve == .normal,
+          abs(a.speed - b.speed) < 0.0001,
+          a.transition == .none else { return nil }
+    // Everything except identity, trims, keyframes, fades and the
+    // in/out/transition ownership must match, or one half's look
+    // would silently win over the other's.
+    func normalized(_ c: Clip) -> Clip {
+        var n = c
+        n.id = a.id; n.name = a.name
+        n.trimStart = 0; n.trimEnd = nil; n.keyframes = []
+        n.animationIn = .none; n.animationOut = .none
+        n.transition = .none; n.transitionDuration = 0
+        n.audioFadeIn = 0; n.audioFadeOut = 0
+        return n
+    }
+    guard normalized(a) == normalized(b) else { return nil }
+    var merged = a
+    if a.freeze {
+        guard abs(a.trimStart - b.trimStart) < 0.001,
+              a.trimStart + a.sourceSpan + b.sourceSpan
+                <= a.sourceDuration + 0.001 else { return nil }
+        merged.trimEnd = a.trimStart + a.sourceSpan + b.sourceSpan
+    } else if a.reverse {
+        guard abs((b.trimEnd ?? b.sourceDuration) - a.trimStart) < 0.001
+        else { return nil }
+        merged.trimStart = b.trimStart
+        merged.trimEnd = a.trimEnd
+    } else {
+        guard abs((a.trimEnd ?? a.sourceDuration) - b.trimStart) < 0.001
+        else { return nil }
+        merged.trimEnd = b.trimEnd
+    }
+    merged.animationOut = b.animationOut
+    merged.transition = b.transition
+    merged.transitionDuration = b.transitionDuration
+    merged.audioFadeOut = b.audioFadeOut
+    if a.keyframes.isEmpty && b.keyframes.isEmpty {
+        merged.keyframes = []
+    } else {
+        // Keep the transform continuous across the old cut: a's
+        // keyframes, then b's rebased past a (dropping a coincident
+        // boundary keyframe, which would make a zero-length segment).
+        var kfs = a.keyframes
+        let hasBoundary = a.keyframes.contains {
+            abs($0.time - a.duration) <= 0.04
+        }
+        for k in b.keyframes where !(hasBoundary && k.time <= 0.04) {
+            var rebased = k
+            rebased.time += a.duration
+            kfs.append(rebased)
+        }
+        merged.keyframes = kfs.sorted { $0.time < $1.time }
+    }
+    return merged
+}
 
 // MARK: - Preview direct manipulation (drag / pinch / rotate on canvas)
 
@@ -844,6 +1003,7 @@ extension AudioTrack {
         self.init(fileName: c.value("fileName", ""),
                   name: c.value("name", "Audio"),
                   sourceDuration: c.value("sourceDuration", 0.0))
+        id = c.value("id", id)
         start = c.value("start", start)
         trimStart = c.value("trimStart", trimStart)
         trimEnd = c.optionalValue("trimEnd")
@@ -851,6 +1011,7 @@ extension AudioTrack {
         fadeIn = c.value("fadeIn", fadeIn)
         fadeOut = c.value("fadeOut", fadeOut)
         speed = c.value("speed", speed)
+        isVoice = c.value("isVoice", isVoice)
     }
 }
 extension CapProject {
@@ -869,12 +1030,15 @@ extension CapProject {
         overlays = c.value("overlays", overlays)
         music = c.optionalValue("music")
         voice = c.optionalValue("voice")
+        audioClips = c.value("audioClips", audioClips)
         beats = c.value("beats", beats)
+        duckMusic = c.value("duckMusic", duckMusic)
+        duckLevel = c.value("duckLevel", duckLevel)
         pendingTemplate = c.optionalValue("pendingTemplate")
     }
     var hasContent: Bool {
         !clips.isEmpty || !overlayClips.isEmpty || !overlays.isEmpty
-            || music != nil || voice != nil
+            || music != nil || voice != nil || !audioClips.isEmpty
     }
     /// Clamp values that would break playback/export if a save was
     /// hand-edited or written by a buggy build.
@@ -960,6 +1124,7 @@ extension CapProject {
         }
         for i in overlays.indices { cleanKeyframes(&overlays[i].keyframes) }
         beats = beats.filter { $0 >= 0 }.sorted()
+        duckLevel = min(max(duckLevel.isFinite ? duckLevel : 0.25, 0), 1)
         func cleanAudio(_ track: inout AudioTrack?) {
             guard var t = track else { return }
             t.sourceDuration = t.sourceDuration.isFinite
@@ -979,6 +1144,20 @@ extension CapProject {
         }
         cleanAudio(&music)
         cleanAudio(&voice)
+        // Extra audio: same clamps, unique ids (timeline selection
+        // is by id), no empty-file ghosts, sane count cap.
+        audioClips = Array(audioClips.filter { !$0.fileName.isEmpty }
+            .prefix(64))
+        var seenAudioIDs: Set<UUID> = []
+        for i in audioClips.indices {
+            var t: AudioTrack? = audioClips[i]
+            cleanAudio(&t)
+            if let t { audioClips[i] = t }
+            if !seenAudioIDs.insert(audioClips[i].id).inserted {
+                audioClips[i].id = UUID()
+                seenAudioIDs.insert(audioClips[i].id)
+            }
+        }
     }
 }
 
@@ -989,6 +1168,159 @@ extension CapProject {
 func captionTimelineTime(source: Double, trimStart: Double,
                          speed: Double, timelineStart: Double) -> Double {
     timelineStart + (source - trimStart) / max(0.1, speed)
+}
+
+// MARK: - Auto-ducking + caption sources
+// Pure functions so unit tests can cover them without AVFoundation.
+
+/// Merge overlapping / near-touching intervals (a short gap between
+/// voice takes should not pump the music back up and down).
+func mergedDuckIntervals(_ intervals: [(start: Double, end: Double)],
+                         gap: Double = 0.4)
+    -> [(start: Double, end: Double)] {
+    let valid = intervals.filter { $0.end > $0.start }
+        .sorted { $0.start < $1.start }
+    var merged: [(start: Double, end: Double)] = []
+    for interval in valid {
+        if let last = merged.last, interval.start <= last.end + gap {
+            merged[merged.count - 1].end = max(last.end, interval.end)
+        } else {
+            merged.append(interval)
+        }
+    }
+    return merged
+}
+
+extension CapProject {
+    /// Timeline spans where voice (voice slot + stacked voice takes)
+    /// is audible; empty unless ducking is on. Silent (volume 0)
+    /// voice does not duck the music.
+    var duckIntervals: [(start: Double, end: Double)] {
+        guard duckMusic else { return [] }
+        let voices = [voice].compactMap { $0 }
+            + audioClips.filter { $0.isVoice }
+        let spans = voices.filter { $0.volume > 0 && $0.duration > 0 }
+            .map { (start: max(0, $0.start),
+                    end: duration > 0 ? min($0.end, duration) : $0.end) }
+        return mergedDuckIntervals(spans)
+    }
+}
+
+/// Volume fraction (0...1 of the segment volume) over time for one
+/// audio segment: user fades multiplied by ducking (ramp down/up
+/// over 0.25s around each voice span). Returns breakpoints; the
+/// exporter ramps linearly between consecutive points, which also
+/// keeps fade+duck overlaps from fighting over one AVAudioMix ramp.
+func audioEnvelopePoints(start: Double, end: Double,
+                         fadeIn: Double, fadeOut: Double,
+                         fadeInFrom: Double = 0, fadeInTo: Double = 1,
+                         fadeOutFrom: Double = 1, fadeOutTo: Double = 0,
+                         duckIntervals: [(start: Double, end: Double)] = [],
+                         duckLevel: Double = 1)
+    -> [(time: Double, fraction: Double)] {
+    let length = max(0.01, end - start)
+    let effFadeIn = min(max(0, fadeIn), length)
+    let effFadeOut = min(max(0, fadeOut), length - effFadeIn)
+    let ramp = 0.25
+    func fraction(at t: Double) -> Double {
+        var f = 1.0
+        if effFadeIn > 0, t < start + effFadeIn {
+            let p = min(max((t - start) / effFadeIn, 0), 1)
+            f = fadeInFrom + (fadeInTo - fadeInFrom) * p
+        } else if effFadeOut > 0, t > end - effFadeOut {
+            let p = min(max((t - (end - effFadeOut)) / effFadeOut, 0), 1)
+            f = fadeOutFrom + (fadeOutTo - fadeOutFrom) * p
+        }
+        var duck = 1.0
+        for interval in duckIntervals {
+            if t >= interval.start, t <= interval.end {
+                duck = min(duck, duckLevel)
+            } else if t > interval.start - ramp, t < interval.start {
+                let p = (t - (interval.start - ramp)) / ramp
+                duck = min(duck, 1 + (duckLevel - 1) * p)
+            } else if t > interval.end, t < interval.end + ramp {
+                let p = (t - interval.end) / ramp
+                duck = min(duck, duckLevel + (1 - duckLevel) * p)
+            }
+        }
+        return min(max(f * duck, 0), 1.5)
+    }
+    var times: [Double] = [start, end]
+    if effFadeIn > 0 { times.append(start + effFadeIn) }
+    if effFadeOut > 0 { times.append(end - effFadeOut) }
+    for interval in duckIntervals {
+        times += [interval.start - ramp, interval.start,
+                  interval.end, interval.end + ramp]
+    }
+    let sorted = Array(Set(times.filter { $0 >= start && $0 <= end }))
+        .sorted()
+    return sorted.map { (time: $0, fraction: fraction(at: $0)) }
+}
+
+/// One selectable auto-captions source with its full timeline
+/// mapping. `sourceEnd` is the audible source window end: speech
+/// trimmed out of the track must not caption into the project.
+struct CaptionSourceOption: Identifiable, Equatable {
+    var id: String
+    var label: String
+    var fileName: String
+    var trimStart: Double
+    var sourceEnd: Double
+    var speed: Double
+    var timelineStart: Double
+    func map(_ t: Double) -> Double {
+        captionTimelineTime(source: t, trimStart: trimStart,
+                            speed: speed, timelineStart: timelineStart)
+    }
+}
+
+/// Caption sources in preference order: voice slot, stacked voice
+/// takes, music, stacked non-voice audio, then every audible main
+/// and PiP clip (previously only the first clip, and stacked
+/// voiceover/TTS could never be captioned at all).
+func captionSourceOptions(project: CapProject) -> [CaptionSourceOption] {
+    var options: [CaptionSourceOption] = []
+    func audio(_ track: AudioTrack, id: String, label: String) {
+        guard !track.fileName.isEmpty, track.sourceSpan > 0 else { return }
+        options.append(CaptionSourceOption(
+            id: id, label: label, fileName: track.fileName,
+            trimStart: track.trimStart,
+            sourceEnd: track.trimStart + track.sourceSpan,
+            speed: track.speed, timelineStart: track.start))
+    }
+    if let voice = project.voice {
+        audio(voice, id: "voice", label: "Voice: \(voice.name)")
+    }
+    for track in project.audioClips where track.isVoice {
+        audio(track, id: "extra-\(track.id.uuidString)",
+              label: "Voice: \(track.name)")
+    }
+    if let music = project.music {
+        audio(music, id: "music", label: "Music: \(music.name)")
+    }
+    for track in project.audioClips where !track.isVoice {
+        audio(track, id: "extra-\(track.id.uuidString)",
+              label: "Audio: \(track.name)")
+    }
+    for (i, clip) in project.clips.enumerated()
+    where !clip.isImage && !clip.reverse && !clip.freeze {
+        options.append(CaptionSourceOption(
+            id: "clip-\(clip.id.uuidString)",
+            label: "Clip: \(clip.name)", fileName: clip.fileName,
+            trimStart: clip.trimStart,
+            sourceEnd: clip.trimStart + clip.sourceSpan,
+            speed: clip.speed, timelineStart: project.clipStart(i)))
+    }
+    for clip in project.overlayClips
+    where !clip.isImage && !clip.reverse && !clip.freeze {
+        options.append(CaptionSourceOption(
+            id: "overlay-\(clip.id.uuidString)",
+            label: "PiP clip: \(clip.name)", fileName: clip.fileName,
+            trimStart: clip.trimStart,
+            sourceEnd: clip.trimStart + clip.sourceSpan,
+            speed: clip.speed, timelineStart: clip.startTime))
+    }
+    return options
 }
 
 // MARK: - Caption files (SRT / WebVTT) + karaoke

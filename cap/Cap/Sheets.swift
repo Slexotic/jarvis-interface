@@ -122,6 +122,7 @@ struct EditSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 10) {
                 editButton("Split", "scissors") { store.splitSelected() }
+                editButton("Merge", "link") { store.mergeSelectedWithNext() }
                 editButton("Duplicate", "plus.square.on.square") { store.duplicateSelected() }
                 editButton("Delete", "trash") { store.deleteSelected() }
                 editButton("Move ◀", "arrow.left") { store.moveSelectedClip(by: -1) }
@@ -285,15 +286,54 @@ struct AudioSheet: View {
                     .background(CapTheme.accent).foregroundColor(.black)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            if let music = store.project.music {
-                trackControls(title: "Music: \(music.name)", isVoice: false)
+            if store.project.music != nil {
+                trackControls(
+                    title: "Music: \(store.project.music?.name ?? "")",
+                    current: { store.project.music },
+                    update: { store.project.music = $0 },
+                    delete: { store.mutate { $0.music = nil } })
             }
-            if let voice = store.project.voice {
-                trackControls(title: "Voice: \(voice.name)", isVoice: true)
+            if store.project.voice != nil {
+                trackControls(
+                    title: "Voice: \(store.project.voice?.name ?? "")",
+                    current: { store.project.voice },
+                    update: { store.project.voice = $0 },
+                    delete: { store.mutate { $0.voice = nil } })
+            }
+            ForEach(store.project.audioClips) { clip in
+                trackControls(
+                    title: clip.isVoice ? "Extra voice: \(clip.name)"
+                                        : "Extra audio: \(clip.name)",
+                    current: {
+                        store.project.audioClips.first { $0.id == clip.id }
+                    },
+                    update: { store.replaceAudioClip($0) },
+                    delete: {
+                        store.mutate {
+                            $0.audioClips.removeAll { $0.id == clip.id }
+                        }
+                    },
+                    showVoiceToggle: true)
+            }
+            Divider().background(Color.white.opacity(0.12))
+            Text("Auto-ducking").font(.headline)
+            Toggle("Lower music under voice", isOn: Binding(
+                get: { store.project.duckMusic },
+                set: { v in store.mutate { $0.duckMusic = v } }))
+                .tint(CapTheme.accent)
+            if store.project.duckMusic {
+                CapSlider(title: "Music level", value: Binding(
+                    get: { store.project.duckLevel },
+                    set: { v in
+                        store.project.duckLevel = v
+                        store.save()
+                    }), range: 0...1)
+                Text("Music and stacked sounds drop to this level while voiceover/TTS plays, in preview and export.")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
             }
             Divider().background(Color.white.opacity(0.12))
             Text("Sound effects (built in, free)").font(.headline)
-            Text("Effects sit on the voice track at the playhead — adding one replaces voiceover/TTS (undo restores it).")
+            Text("Effects stack on their own audio lane at the playhead — they never replace voiceover/TTS, and you can add as many as you like.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
             HStack(spacing: 10) {
                 ForEach(SFXKind.allCases) { sfx in
@@ -302,8 +342,8 @@ struct AudioSheet: View {
                             if let name = SFXSynth.make(sfx, in: store.mediaDir) {
                                 await store.setMusic(fileName: name,
                                                      name: sfx.rawValue,
-                                                     voice: true,
-                                                     start: store.playhead)
+                                                     start: store.playhead,
+                                                     stack: true)
                             } else {
                                 store.status = "Sound effect failed"
                             }
@@ -331,7 +371,8 @@ struct AudioSheet: View {
                         }
                         Task { await store.setMusic(fileName: stored,
                                                     name: "Voiceover", voice: true,
-                                                    start: startAt) }
+                                                    start: startAt,
+                                                    stackIfOccupied: true) }
                     }
                 } else {
                     recorder.start()
@@ -367,85 +408,81 @@ struct AudioSheet: View {
                           let stored = try? store.copyIntoMedia(url) else { return }
                     Task { await store.setMusic(fileName: stored,
                                                 name: "Voiceover", voice: true,
-                                                start: startAt) }
+                                                start: startAt,
+                                                stackIfOccupied: true) }
                 }
             }
         }
     }
-    private func trackControls(title: String, isVoice: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func trackControls(title: String,
+                               current: @escaping () -> AudioTrack?,
+                               update: @escaping (AudioTrack) -> Void,
+                               delete: @escaping () -> Void,
+                               showVoiceToggle: Bool = false) -> some View {
+        // Sliders read/write through `current`/`update` so music,
+        // voice and every stacked extra clip share one control set
+        // (and never edit a stale captured copy mid-drag).
+        func slider(_ title: String,
+                    get: @escaping (AudioTrack) -> Double,
+                    set: @escaping (inout AudioTrack, Double) -> Void,
+                    range: ClosedRange<Double>,
+                    format: String = "%.2f") -> some View {
+            CapSlider(title: title, value: Binding(
+                get: { current().map(get) ?? range.lowerBound },
+                set: { v in
+                    guard var t = current() else { return }
+                    set(&t, v)
+                    update(t)
+                    store.save()
+                }), range: range, format: format)
+        }
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(title).font(.subheadline.bold()).lineLimit(1)
                 Spacer()
-                Button(role: .destructive) {
-                    store.mutate { if isVoice { $0.voice = nil } else { $0.music = nil } }
-                } label: { Image(systemName: "trash") }
+                Button(role: .destructive) { delete() } label: {
+                    Image(systemName: "trash")
+                }
             }
-            CapSlider(title: "Volume", value: Binding(
-                get: { (isVoice ? store.project.voice : store.project.music)?.volume ?? 0.8 },
-                set: { v in
-                    if isVoice { store.project.voice?.volume = v }
-                    else { store.project.music?.volume = v }
-                    store.save()
-                }), range: 0...1.5)
-            CapSlider(title: "Fade in", value: Binding(
-                get: { (isVoice ? store.project.voice : store.project.music)?.fadeIn ?? 0 },
-                set: { v in
-                    if isVoice { store.project.voice?.fadeIn = v }
-                    else { store.project.music?.fadeIn = v }
-                    store.save()
-                }), range: 0...5, format: "%.1fs")
-            CapSlider(title: "Fade out", value: Binding(
-                get: { (isVoice ? store.project.voice : store.project.music)?.fadeOut ?? 0 },
-                set: { v in
-                    if isVoice { store.project.voice?.fadeOut = v }
-                    else { store.project.music?.fadeOut = v }
-                    store.save()
-                }), range: 0...5, format: "%.1fs")
-            CapSlider(title: "Start at", value: Binding(
-                get: { (isVoice ? store.project.voice : store.project.music)?.start ?? 0 },
-                set: { v in
-                    if isVoice { store.project.voice?.start = v }
-                    else { store.project.music?.start = v }
-                    store.save()
-                }), range: 0...max(1, store.project.duration), format: "%.1fs")
-            CapSlider(title: "Speed", value: Binding(
-                get: { (isVoice ? store.project.voice : store.project.music)?.speed ?? 1 },
-                set: { v in
-                    if isVoice { store.project.voice?.speed = v }
-                    else { store.project.music?.speed = v }
-                    store.save()
-                }), range: 0.5...2, format: "%.2fx")
-            let track = isVoice ? store.project.voice : store.project.music
-            if let track, track.sourceDuration > 0.4 {
-                CapSlider(title: "Trim start", value: Binding(
-                    get: { track.trimStart },
-                    set: { v in
-                        if isVoice {
-                            store.project.voice?.trimStart =
-                                min(v, (store.project.voice?.trimEnd
-                                        ?? track.sourceDuration) - 0.2)
-                        } else {
-                            store.project.music?.trimStart =
-                                min(v, (store.project.music?.trimEnd
-                                        ?? track.sourceDuration) - 0.2)
-                        }
-                        store.save()
-                    }), range: 0...max(0.1, track.sourceDuration - 0.2),
-                    format: "%.1fs")
-                CapSlider(title: "Trim end", value: Binding(
-                    get: { track.trimEnd ?? track.sourceDuration },
-                    set: { v in
-                        if isVoice {
-                            store.project.voice?.trimEnd =
-                                max(v, (store.project.voice?.trimStart ?? 0) + 0.2)
-                        } else {
-                            store.project.music?.trimEnd =
-                                max(v, (store.project.music?.trimStart ?? 0) + 0.2)
-                        }
-                        store.save()
-                    }), range: 0.2...max(0.3, track.sourceDuration),
-                    format: "%.1fs")
+            if showVoiceToggle {
+                Toggle("Voice (ducks music, caption source)",
+                       isOn: Binding(
+                        get: { current()?.isVoice ?? false },
+                        set: { v in
+                            guard var t = current() else { return }
+                            t.isVoice = v
+                            update(t)
+                            store.save()
+                        }))
+                    .tint(CapTheme.accent)
+            }
+            slider("Volume", get: { $0.volume },
+                   set: { $0.volume = $1 }, range: 0...1.5)
+            slider("Fade in", get: { $0.fadeIn },
+                   set: { $0.fadeIn = $1 }, range: 0...5, format: "%.1fs")
+            slider("Fade out", get: { $0.fadeOut },
+                   set: { $0.fadeOut = $1 }, range: 0...5, format: "%.1fs")
+            slider("Start at", get: { $0.start },
+                   set: { $0.start = $1 },
+                   range: 0...max(1, store.project.duration),
+                   format: "%.1fs")
+            slider("Speed", get: { $0.speed },
+                   set: { $0.speed = $1 }, range: 0.5...2, format: "%.2fx")
+            if let track = current(), track.sourceDuration > 0.4 {
+                slider("Trim start", get: { $0.trimStart },
+                       set: { t, v in
+                           t.trimStart = min(
+                               v, (t.trimEnd ?? t.sourceDuration) - 0.2)
+                       },
+                       range: 0...max(0.1, track.sourceDuration - 0.2),
+                       format: "%.1fs")
+                slider("Trim end",
+                       get: { $0.trimEnd ?? $0.sourceDuration },
+                       set: { t, v in
+                           t.trimEnd = max(v, t.trimStart + 0.2)
+                       },
+                       range: 0.2...max(0.3, track.sourceDuration),
+                       format: "%.1fs")
             }
         }
     }
@@ -453,8 +490,22 @@ struct AudioSheet: View {
         guard !store.project.beats.isEmpty else {
             store.status = "Add beats first"; return
         }
+        guard !store.project.clips.isEmpty else {
+            store.status = "Add a clip first"; return
+        }
+        let anyCut = store.project.clips.enumerated().contains {
+            index, clip in
+            let acc = store.project.clipStart(index)
+            return store.project.beats.contains {
+                $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2
+            }
+        }
+        guard anyCut else {
+            store.status = "No beats inside a clip to split at"; return
+        }
         store.pushUndo()
         var result: [Clip] = []
+        var reselected: UUID? = nil
         for (index, clip) in store.project.clips.enumerated() {
             // Beats are timeline times; clipStart includes transition
             // overlap (summing durations drifted after a transition).
@@ -462,41 +513,34 @@ struct AudioSheet: View {
             let cuts = store.project.beats
                 .filter { $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2 }
                 .map { $0 - acc }.sorted()
-            var points = [0.0] + cuts + [clip.duration]
-            points = Array(Set(points)).sorted()
-            for i in 0..<(points.count - 1) {
-                var piece = clip
-                piece.id = UUID()
-                if clip.freeze {
-                    piece.trimEnd = piece.trimStart
-                        + (points[i + 1] - points[i])
-                } else if clip.reverse {
-                    // Reversed playback shows source end first; the
-                    // first timeline piece owns the later source span.
-                    piece.trimStart = clip.sourceTime(atLocal: points[i + 1])
-                    piece.trimEnd = clip.sourceTime(atLocal: points[i])
-                } else {
-                    piece.trimStart = clip.sourceTime(atLocal: points[i])
-                    piece.trimEnd = clip.sourceTime(atLocal: points[i + 1])
+            // splitClipPieces keeps every piece on its beat span
+            // (curve-speed average speed), keeps fades/animations/
+            // transition on the owning piece only, and rebases
+            // keyframes with boundary continuity. Pieces get new
+            // ids, so remember which piece replaces the selection
+            // (the old id left the editor with a stale selection).
+            let pieces = splitClipPieces(clip, atLocalPoints: cuts)
+            if clip.id == store.selectedClipID {
+                let local = min(max(store.playhead - acc, 0),
+                                clip.duration)
+                var pieceStart = 0.0
+                reselected = pieces.last?.id
+                for piece in pieces {
+                    if local < pieceStart + piece.duration {
+                        reselected = piece.id
+                        break
+                    }
+                    pieceStart += piece.duration
                 }
-                piece.speedCurve = .normal
-                if i < points.count - 2 { piece.transition = .none }
-                // In/out animations belong to the whole clip, not
-                // every beat piece; keyframes rebase to the piece.
-                if i > 0 { piece.animationIn = .none }
-                if i < points.count - 2 { piece.animationOut = .none }
-                piece.keyframes = clip.keyframes
-                    .filter { $0.time >= points[i] && $0.time <= points[i + 1] }
-                    .map { var k = $0; k.time -= points[i]; return k }
-                result.append(piece)
             }
+            result += pieces
         }
         store.project.clips = result
+        if let reselected { store.selectedClipID = reselected }
         store.save()
         store.status = "Split into \(result.count) beat clips"
     }
 }
-
 enum SFXKind: String, CaseIterable, Identifiable {
     case pop = "Pop", whoosh = "Whoosh", riser = "Riser", impact = "Impact", ding = "Ding"
     var id: String { rawValue }
@@ -777,7 +821,8 @@ struct TextSheet: View {
                             ttsGenerating = false; return
                         }
                         await store.setMusic(fileName: name, name: "TTS voice",
-                                             voice: true, start: startAt)
+                                             voice: true, start: startAt,
+                                             stackIfOccupied: true)
                     } else {
                         store.status = "Text to speech failed"
                     }
@@ -1351,6 +1396,7 @@ struct CaptionsSheet: View {
     @State private var manualText = ""
     @State private var busy = false
     @State private var showCaptionImporter = false
+    @State private var captionSourceID = ""
     @State private var srtExportURL: URL? = nil
     @State private var vttExportURL: URL? = nil
     private var captions: [Overlay] {
@@ -1375,7 +1421,22 @@ struct CaptionsSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .disabled(busy)
-            Text("Uses speech recognition on your voice/music/clip audio, on-device where available. Captions land on the overlay row — tap to restyle.")
+            let sourceOptions = captionSourceOptions(project: store.project)
+            if sourceOptions.count > 1 {
+                Picker("Caption source", selection: Binding(
+                    get: {
+                        sourceOptions.contains { $0.id == captionSourceID }
+                            ? captionSourceID
+                            : (sourceOptions.first?.id ?? "")
+                    },
+                    set: { captionSourceID = $0 })) {
+                    ForEach(sourceOptions) { option in
+                        Text(option.label).tag(option.id)
+                    }
+                }
+                .tint(CapTheme.accent)
+            }
+            Text("Uses speech recognition on the chosen voice/music/clip audio, on-device where available. Captions land on the overlay row — tap to restyle.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
             Divider().background(Color.white.opacity(0.12))
             Text("Manual caption").font(.headline)
@@ -1515,31 +1576,11 @@ struct CaptionsSheet: View {
     private func autoCaptions() async {
         // Source carries its full timeline mapping (trim/speed/position),
         // not just an offset: recognition timestamps are source seconds.
-        struct Source {
-            let file: String; let label: String
-            let trimStart: Double; let speed: Double; let timelineStart: Double
-            func map(_ t: Double) -> Double {
-                captionTimelineTime(source: t, trimStart: trimStart,
-                                    speed: speed, timelineStart: timelineStart)
-            }
-        }
-        let source: Source?
-        if let voice = store.project.voice {
-            source = Source(file: voice.fileName, label: "voiceover",
-                            trimStart: voice.trimStart, speed: voice.speed,
-                            timelineStart: voice.start)
-        } else if let music = store.project.music {
-            source = Source(file: music.fileName, label: "music",
-                            trimStart: music.trimStart, speed: music.speed,
-                            timelineStart: music.start)
-        } else if let idx = store.project.clips.firstIndex(
-            where: { !$0.isImage && !$0.reverse && !$0.freeze }) {
-            let clip = store.project.clips[idx]
-            source = Source(file: clip.fileName, label: "clip audio",
-                            trimStart: clip.trimStart, speed: clip.speed,
-                            timelineStart: store.project.clipStart(idx))
-        } else { source = nil }
-        guard let source else {
+        // The picker chooses among voice/music/stacked audio/clips;
+        // default is the first option (voice slot first).
+        let options = captionSourceOptions(project: store.project)
+        guard let source = options.first(where: { $0.id == captionSourceID })
+                ?? options.first else {
             store.status = "Add voice, music or a clip first"; return
         }
         let generation = store.generationToken
@@ -1556,7 +1597,8 @@ struct CaptionsSheet: View {
             store.status = "Speech recognizer unavailable"; return
         }
         store.status = "Listening to \(source.label)…"
-        let request = SFSpeechURLRecognitionRequest(url: store.mediaURL(source.file))
+        let request = SFSpeechURLRecognitionRequest(
+            url: store.mediaURL(source.fileName))
         request.shouldReportPartialResults = false
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
@@ -1575,7 +1617,13 @@ struct CaptionsSheet: View {
                 if let result, result.isFinal {
                     // Group ~4 words, but break on pauses, long lines
                     // and sentence ends so captions don't hang in silence.
-                    let segments = result.bestTranscription.segments
+                    // Drop speech trimmed out of the source: it maps
+                    // outside the audible window and used to caption
+                    // into the project at wrong times.
+                    let segments = result.bestTranscription.segments.filter {
+                        $0.timestamp + $0.duration > source.trimStart
+                            && $0.timestamp < source.sourceEnd
+                    }
                     var grouped: [(Double, Double, String)] = []
                     var bucket: [SFTranscriptionSegment] = []
                     func flush() {

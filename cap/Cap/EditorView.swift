@@ -516,6 +516,11 @@ struct EditorView: View {
     }
     private func seek(_ t: Double) {
         store.playhead = min(max(t, 0), max(0, store.project.duration))
+        if isPlaying, let audioPlayer {
+            audioPlayer.seek(
+                to: CMTime(seconds: store.playhead, preferredTimescale: 600),
+                toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         renderPreview()
     }
 
@@ -527,6 +532,7 @@ struct EditorView: View {
     @State private var dragOrigin: Double? = nil
     @State private var zoomOrigin: Double? = nil
     @State private var selectedAudioVoice: Bool? = nil  // nil none, false music, true voice
+    @State private var selectedAudioClipID: UUID? = nil  // stacked extra audio
     @State private var trimClipSnapshot: Clip? = nil
     @State private var trimOverlaySnapshot: Overlay? = nil
     @State private var trimAudioSnapshot: AudioTrack? = nil
@@ -730,7 +736,7 @@ struct EditorView: View {
                     } else {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
-                        selectedAudioVoice = nil
+                        selectedAudioVoice = nil; selectedAudioClipID = nil
                         store.status = "Drag to reorder · edges trim · tap again for tools"
                     }
                 }
@@ -872,7 +878,7 @@ struct EditorView: View {
                     } else {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
-                        selectedAudioVoice = nil
+                        selectedAudioVoice = nil; selectedAudioClipID = nil
                         store.status = "Drag to move · edges trim · tap again for tools"
                     }
                 }
@@ -941,7 +947,7 @@ struct EditorView: View {
                     } else {
                         store.selectedOverlayID = overlay.id
                         store.selectedClipID = nil
-                        selectedAudioVoice = nil
+                        selectedAudioVoice = nil; selectedAudioClipID = nil
                         store.status = "Drag to move · edges trim · tap again for tools"
                     }
                 }
@@ -1018,14 +1024,53 @@ struct EditorView: View {
     private var audioRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let music = store.project.music {
-                audioBar(track: music, voice: false,
-                         icon: "music.note", color: Color.teal.opacity(0.85))
+                audioBar(track: music,
+                         selected: selectedAudioVoice == false,
+                         icon: "music.note",
+                         color: Color.teal.opacity(0.85),
+                         onSelect: {
+                             selectedAudioVoice = false
+                             selectedAudioClipID = nil
+                         },
+                         onReplace: { store.replaceAudio(voice: false, $0) })
             }
             if let voice = store.project.voice {
-                audioBar(track: voice, voice: true,
-                         icon: "mic.fill", color: Color.green.opacity(0.8))
+                audioBar(track: voice,
+                         selected: selectedAudioVoice == true,
+                         icon: "mic.fill",
+                         color: Color.green.opacity(0.8),
+                         onSelect: {
+                             selectedAudioVoice = true
+                             selectedAudioClipID = nil
+                         },
+                         onReplace: { store.replaceAudio(voice: true, $0) })
             }
-            if store.project.music == nil && store.project.voice == nil {
+            if !store.project.audioClips.isEmpty {
+                // Stacked extra audio in greedy lanes so overlapping
+                // SFX/takes never hide each other.
+                let clips = store.project.audioClips
+                let lanes = timelineLanes(
+                    clips.map { (start: $0.start, end: $0.end) })
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(clips.enumerated()), id: \.element.id) {
+                        index, clip in
+                        audioBar(track: clip,
+                                 selected: selectedAudioClipID == clip.id,
+                                 icon: "waveform",
+                                 color: Color.purple.opacity(0.8),
+                                 onSelect: {
+                                     selectedAudioClipID = clip.id
+                                     selectedAudioVoice = nil
+                                 },
+                                 onReplace: { store.replaceAudioClip($0) })
+                            .offset(y: Double(lanes[index]) * 30)
+                    }
+                }
+                .frame(height: Double((lanes.max() ?? 0) + 1) * 30,
+                       alignment: .topLeading)
+            }
+            if store.project.music == nil && store.project.voice == nil
+                && store.project.audioClips.isEmpty {
                 Button { activeTool = .audio } label: {
                     Label("Add audio", systemImage: "music.note")
                         .font(.caption)
@@ -1036,9 +1081,11 @@ struct EditorView: View {
             }
         }
     }
-    private func audioBar(track: AudioTrack, voice: Bool,
-                          icon: String, color: Color) -> some View {
-        let selected = selectedAudioVoice == voice
+    private func audioBar(track: AudioTrack, selected: Bool,
+                          icon: String, color: Color,
+                          onSelect: @escaping () -> Void,
+                          onReplace: @escaping (AudioTrack) -> Void)
+        -> some View {
         // Exact audible length: the bar used to span the whole project
         // regardless of the track's real duration/trim.
         let audible = min(track.duration,
@@ -1069,14 +1116,14 @@ struct EditorView: View {
         .overlay(alignment: .leading) {
             if selected {
                 trimHandle(left: true, height: 26,
-                           onDrag: { trimAudio(track, voice: voice, left: true, delta: $0) },
+                           onDrag: { trimAudio(track, left: true, delta: $0, onReplace: onReplace) },
                            onEnd: endTrim)
             }
         }
         .overlay(alignment: .trailing) {
             if selected {
                 trimHandle(left: false, height: 26,
-                           onDrag: { trimAudio(track, voice: voice, left: false, delta: $0) },
+                           onDrag: { trimAudio(track, left: false, delta: $0, onReplace: onReplace) },
                            onEnd: endTrim)
             }
         }
@@ -1084,9 +1131,10 @@ struct EditorView: View {
         .zIndex(selected ? 2 : 0)
         .onTapGesture {
             if selected {
+                pause()
                 activeTool = .audio
             } else {
-                selectedAudioVoice = voice
+                onSelect()
                 store.selectedClipID = nil
                 store.selectedOverlayID = nil
                 store.status = "Drag to move · edges trim · tap again for tools"
@@ -1106,13 +1154,14 @@ struct EditorView: View {
                     copy.start = min(
                         max(0, snappedStart(raw, duration: snapshot.duration)),
                         max(0, store.project.duration - 0.1))
-                    store.replaceAudio(voice: voice, copy)
+                    onReplace(copy)
                 }
                 .onEnded { _ in moveAudioSnapshot = nil; store.save() },
             including: selected ? .all : .none)
     }
-    private func trimAudio(_ track: AudioTrack, voice: Bool,
-                           left: Bool, delta: Double) {
+    private func trimAudio(_ track: AudioTrack, left: Bool,
+                           delta: Double,
+                           onReplace: (AudioTrack) -> Void) {
         if trimAudioSnapshot == nil {
             beginDrag()
             trimAudioSnapshot = track
@@ -1136,7 +1185,7 @@ struct EditorView: View {
             copy.trimEnd = max(min(snapshot.sourceDuration, wantedEnd),
                                snapshot.trimStart + 0.2)
         }
-        store.replaceAudio(voice: voice, copy)
+        onReplace(copy)
     }
 
     // MARK: Bottom tool row
@@ -1217,9 +1266,21 @@ struct EditorView: View {
             tracks: built.composition.tracks(withMediaType: .audio),
             segments: built.segments)
         let player = AVPlayer(playerItem: item)
-        player.seek(to: CMTime(seconds: store.playhead, preferredTimescale: 600))
-        player.play()
         audioPlayer = player
+        playGeneration += 1
+        let generation = playGeneration
+        player.seek(
+            to: CMTime(seconds: store.playhead, preferredTimescale: 600),
+            toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in
+                guard generation == playGeneration, isPlaying else { return }
+                player.play()
+                startPlayTimer()
+            }
+        }
+    }
+    @State private var playGeneration = 0
+    private func startPlayTimer() {
         playTimer?.invalidate()
         // Advance by wall-clock delta: a fixed 1/30 per tick played
         // in slow motion whenever rendering a frame took longer,
@@ -1240,6 +1301,7 @@ struct EditorView: View {
     }
     private func pause() {
         isPlaying = false
+        playGeneration += 1
         playTimer?.invalidate(); playTimer = nil
         audioPlayer?.pause(); audioPlayer = nil
         }
@@ -1303,7 +1365,8 @@ struct EditorView: View {
             let ok: Bool
             if isAudio {
                 // Audio cannot be a PiP overlay; it goes to music.
-                ok = await store.setMusic(fileName: stored, name: name)
+                ok = await store.setMusic(fileName: stored, name: name,
+                                          stackIfOccupied: true)
             } else if asOverlay {
                 ok = await store.addOverlayClip(fileName: stored, name: name,
                                                 isImage: isImage)
