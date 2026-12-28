@@ -486,8 +486,8 @@ func overlayHitHalfExtents(_ o: Overlay, scale: Double, aspect: Double)
         let half = max(0.04, o.fontSize * 0.9 * s / 1080)
         return (half, max(0.03, half * aspect))
     case .text, .caption:
-        let lines = Double(max(1, o.text.split(separator: "\n").count))
-        let longest = o.text.split(separator: "\n")
+        let lines = Double(max(1, o.text.components(separatedBy: "\n").count))
+        let longest = o.text.components(separatedBy: "\n")
             .map { $0.count }.max() ?? o.text.count
         let halfW = min(0.48, max(0.09,
             Double(max(1, longest)) * o.fontSize * 0.30 * s / 1080))
