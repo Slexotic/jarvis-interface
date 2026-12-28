@@ -555,5 +555,46 @@ check("freeze split/merge roundtrip",
       && abs(freezePieces[1].duration - 2) < 0.001
       && freezeMerged != nil
       && abs((freezeMerged?.duration ?? 0) - 3) < 0.001)
+// Canvas framing / ratios / export dimensions (cycle 18): Fill
+// covers+crops, Fit shows the whole clip over the background
+// (background was unreachable when the renderer always filled).
+check("canvas fit/fill scale",
+      abs(canvasFitScale(sourceW: 1920, sourceH: 1080, canvasW: 1080,
+                         canvasH: 1920, fitWhole: true) - 0.5625) < 0.001
+      && abs(canvasFitScale(sourceW: 1920, sourceH: 1080, canvasW: 1080,
+                            canvasH: 1920, fitWhole: false)
+             - 1920.0 / 1080.0) < 0.001
+      && canvasFitScale(sourceW: 0, sourceH: 0, canvasW: 1080,
+                        canvasH: 1920, fitWhole: true) == 1)
+check("new ratios decode + size",
+      CanvasRatio(rawValue: "3:4")?.size.w == 1080
+      && CanvasRatio(rawValue: "3:4")?.size.h == 1440
+      && CanvasRatio(rawValue: "2.35:1")?.size.w == 1880
+      && CanvasRatio(rawValue: "2.35:1")?.size.h == 800)
+let dimsP = exportDimensions(ratio: .portrait, resolution: 720)
+let dimsL = exportDimensions(ratio: .landscape, resolution: 2160)
+let dimsC = exportDimensions(ratio: .cinema, resolution: 1080)
+check("export dimensions short-side even",
+      dimsP.w == 720 && dimsP.h == 1280
+      && dimsL.w == 3840 && dimsL.h == 2160
+      && dimsC.w == 2538 && dimsC.h == 1080)
+check("export bitrate caps",
+      exportBitRate(width: 720, height: 1280, fps: 30) == 5_529_600
+      && exportBitRate(width: 2160, height: 3840, fps: 60) == 45_000_000
+      && exportBitRate(width: 144, height: 256, fps: 24) == 2_000_000)
+check("hex color normalize",
+      normalizedHexColor("#ff00aa") == "#FF00AA"
+      && normalizedHexColor("00FF00") == "#00FF00"
+      && normalizedHexColor("#FFF") == nil
+      && normalizedHexColor("12zz34") == nil
+      && normalizedHexColor("") == nil)
+var bgProject = CapProject()
+bgProject.backgroundHex = "not-a-color"
+bgProject.sanitize()
+check("background hex sanitized", bgProject.backgroundHex == "#000000")
+let legacyFraming = try? JSONDecoder().decode(
+    CapProject.self, from: Data(#"{"name":"Old"}"#.utf8))
+check("legacy fitWholeClip defaults fill",
+      legacyFraming?.fitWholeClip == false)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

@@ -286,6 +286,59 @@ enum SelfTest {
             check("pip overlay corners transparent",
                   corner != nil && corner!.r > 0.8 && corner!.g < 0.2
                   && center != nil && center!.g > 0.8)
+            // Canvas framing: a wide clip in a portrait canvas.
+            // Fit shows the whole clip with background above/below;
+            // Fill covers the canvas (background unreachable).
+            let wideFormat = UIGraphicsImageRendererFormat()
+            wideFormat.scale = 1
+            let wideImg = UIGraphicsImageRenderer(
+                size: CGSize(width: 128, height: 64), format: wideFormat)
+                .image { c in
+                    UIColor.red.setFill()
+                    c.fill(CGRect(x: 0, y: 0, width: 128, height: 64))
+                }
+            if let wideData = wideImg.pngData(),
+               (try? wideData.write(to: docs.appendingPathComponent(
+                   "media/selftest-wide.png"))) != nil {
+                var fitProject = CapProject()
+                fitProject.backgroundBlur = false
+                fitProject.backgroundHex = "#FFFFFF"
+                fitProject.fitWholeClip = true
+                fitProject.clips = [Clip(fileName: "selftest-wide.png",
+                                         name: "wide", isImage: true,
+                                         sourceDuration: 3)]
+                let fitFrame = CapRenderer.shared.frame(
+                    project: fitProject, at: 0.5, scale: 0.25,
+                    mediaURL: mediaURL)
+                let fitTop = pixel(fitFrame, 0.5, 0.05)
+                let fitCenter = pixel(fitFrame, 0.5, 0.5)
+                check("fit whole clip shows background",
+                      fitTop != nil && fitTop!.r > 0.85 && fitTop!.g > 0.85
+                      && fitCenter != nil && fitCenter!.r > 0.8
+                      && fitCenter!.g < 0.2)
+                fitProject.fitWholeClip = false
+                let fillTop = pixel(CapRenderer.shared.frame(
+                    project: fitProject, at: 0.5, scale: 0.25,
+                    mediaURL: mediaURL), 0.5, 0.05)
+                check("fill canvas crops to cover",
+                      fillTop != nil && fillTop!.r > 0.8 && fillTop!.g < 0.2)
+                // Wide PiP fits whole: above its letterboxed band
+                // the main clip shows (fill used to crop the PiP
+                // to the canvas aspect and cover that area).
+                var widePipProject = imageProject("selftest-red.png", .none, 0.7)
+                var widePip = Clip(fileName: "selftest-green.png",
+                                   name: "pip", isImage: true,
+                                   sourceDuration: 3)
+                widePip.startTime = 0; widePip.scale = 0.4
+                widePip.posX = 0.5; widePip.posY = 0.5
+                widePipProject.overlayClips = [widePip]
+                let widePipAbove = pixel(CapRenderer.shared.frame(
+                    project: widePipProject, at: 0.5, scale: 0.25,
+                    mediaURL: mediaURL), 0.5, 0.32)
+                check("pip fits whole source",
+                      widePipAbove != nil && widePipAbove!.r > 0.8
+                      && widePipAbove!.g < 0.2)
+            }
             // Masked main clip: corner shows background, center clip.
             var maskProject = imageProject("selftest-red.png", .none, 0.7)
             maskProject.clips[0].maskShape = "ellipse"

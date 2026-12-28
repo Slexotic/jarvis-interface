@@ -244,7 +244,7 @@ final class CapExporter: ObservableObject {
         return mix
     }
 
-    func export(project: CapProject, resolution: Int,
+    func export(project: CapProject, resolution: Int, fps exportFPS: Int? = nil,
                 mediaURL: @escaping (String) -> URL) async {
         guard !isExporting else { return }
         guard !project.clips.isEmpty else { status = "Add a clip first"; return }
@@ -256,9 +256,10 @@ final class CapExporter: ObservableObject {
         status = "Rendering…"
         let size = project.ratio.size
         let scale = Double(resolution) / Double(min(size.w, size.h))
-        let width = Int(Double(size.w) * scale) / 2 * 2
-        let height = Int(Double(size.h) * scale) / 2 * 2
-        let fps = max(1, project.fps)
+        let dims = exportDimensions(ratio: project.ratio,
+                                    resolution: resolution)
+        let width = dims.w, height = dims.h
+        let fps = min(max(exportFPS ?? project.fps, 1), 60)
         let totalFrames = max(1, Int(ceil(project.duration * Double(fps))))
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("cap-video-\(UUID().uuidString).mp4")
@@ -279,7 +280,7 @@ final class CapExporter: ObservableObject {
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: min(max(Int(Double(width * height * fps) * 0.2), 2_000_000), 45_000_000),
+                    AVVideoAverageBitRateKey: exportBitRate(width: width, height: height, fps: fps),
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 ],
             ]

@@ -5,6 +5,7 @@ import Foundation
 
 enum CanvasRatio: String, Codable, CaseIterable, Identifiable {
     case portrait = "9:16", landscape = "16:9", square = "1:1", feed = "4:5", classic = "4:3"
+    case portrait34 = "3:4", cinema = "2.35:1"
     var id: String { rawValue }
     var size: (w: Int, h: Int) {
         switch self {
@@ -13,8 +14,51 @@ enum CanvasRatio: String, Codable, CaseIterable, Identifiable {
         case .square: return (1080, 1080)
         case .feed: return (1080, 1350)
         case .classic: return (1440, 1080)
+        case .portrait34: return (1080, 1440)
+        case .cinema: return (1880, 800)
         }
     }
+}
+
+/// Scale that maps a source frame into the canvas. Fill (crop)
+/// covers the canvas and cuts off the overflow; Fit shows the
+/// whole source and leaves the rest to the background. The
+/// renderer always filled, so the blurred/color background could
+/// never show around a normal clip and changing ratio silently
+/// cropped instead of letterboxing.
+func canvasFitScale(sourceW: Double, sourceH: Double,
+                    canvasW: Double, canvasH: Double,
+                    fitWhole: Bool) -> Double {
+    guard sourceW > 0, sourceH > 0, canvasW > 0, canvasH > 0 else { return 1 }
+    let sx = canvasW / sourceW, sy = canvasH / sourceH
+    return fitWhole ? min(sx, sy) : max(sx, sy)
+}
+
+/// Output pixel size for an export resolution. Resolution is the
+/// SHORT side (720p portrait = 720x1280, 4K landscape =
+/// 3840x2160); dimensions are even for H.264.
+func exportDimensions(ratio: CanvasRatio, resolution: Int) -> (w: Int, h: Int) {
+    let size = ratio.size
+    let scale = Double(max(144, resolution)) / Double(min(size.w, size.h))
+    func even(_ v: Double) -> Int { max(2, Int(v) / 2 * 2) }
+    return (even(Double(size.w) * scale), even(Double(size.h) * scale))
+}
+
+/// Video bit rate the exporter writes (shared with the export
+/// sheet's size estimate so the estimate matches the file).
+func exportBitRate(width: Int, height: Int, fps: Int) -> Int {
+    min(max(Int(Double(width * height * max(1, fps)) * 0.2), 2_000_000),
+        45_000_000)
+}
+
+/// "#RRGGBB" (any case, optional #) normalized, nil if not a
+/// plain 6-digit hex color. The old parser scanned a hex prefix,
+/// so "12zz" silently became near-black instead of invalid.
+func normalizedHexColor(_ raw: String) -> String? {
+    var s = raw.trimmingCharacters(in: .whitespaces)
+    if s.hasPrefix("#") { s.removeFirst() }
+    guard s.count == 6, s.allSatisfy({ $0.isHexDigit }) else { return nil }
+    return "#" + s.uppercased()
 }
 
 enum TransitionKind: String, Codable, CaseIterable, Identifiable {
@@ -325,6 +369,11 @@ struct CapProject: Codable, Equatable {
     var fps = 30
     var backgroundHex = "#000000"
     var backgroundBlur = true
+    /// false = clips fill/crop the canvas (old behavior, kept as
+    /// default so existing edits render identically); true = the
+    /// whole clip fits inside and the blurred/color background
+    /// shows around it (CapCut's canvas background).
+    var fitWholeClip = false
     var clips: [Clip] = []
     var overlayClips: [Clip] = []   // PiP video/photo overlays
     var overlays: [Overlay] = []
@@ -654,9 +703,9 @@ func overlayHitHalfExtents(_ o: Overlay, scale: Double, aspect: Double)
         return (halfW, halfH)
     }
 }
-/// PiP/main clip fills the canvas then scales about its center, so
-/// normalized half-extents are half the scale on each axis (floored
-/// so a tiny PiP is still tappable).
+/// PiP fits the whole source inside the canvas then scales about
+/// its center, so normalized half-extents are at most half the
+/// scale on each axis (floored so a tiny PiP is still tappable).
 func clipHitHalfExtents(scale: Double) -> (x: Double, y: Double) {
     let half = max(0.06, 0.5 * max(0.05, scale))
     return (half, half)
@@ -1025,6 +1074,7 @@ extension CapProject {
         fps = c.value("fps", fps)
         backgroundHex = c.value("backgroundHex", backgroundHex)
         backgroundBlur = c.value("backgroundBlur", backgroundBlur)
+        fitWholeClip = c.value("fitWholeClip", fitWholeClip)
         clips = c.value("clips", clips)
         overlayClips = c.value("overlayClips", overlayClips)
         overlays = c.value("overlays", overlays)
@@ -1044,6 +1094,7 @@ extension CapProject {
     /// hand-edited or written by a buggy build.
     mutating func sanitize() {
         fps = min(max(fps, 1), 120)
+        backgroundHex = normalizedHexColor(backgroundHex) ?? "#000000"
         func clean(_ clip: inout Clip) {
             clip.speed = min(max(clip.speed, 0.1), 10)
             clip.trimStart = max(0, clip.trimStart)

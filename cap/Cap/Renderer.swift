@@ -76,10 +76,9 @@ final class CapRenderer {
 
     // MARK: Color helpers
     static func color(_ hex: String) -> UIColor {
-        var s = hex.trimmingCharacters(in: .whitespaces)
-        if s.hasPrefix("#") { s.removeFirst() }
+        guard let normalized = normalizedHexColor(hex) else { return .black }
         var v: UInt64 = 0
-        Scanner(string: s).scanHexInt64(&v)
+        Scanner(string: String(normalized.dropFirst())).scanHexInt64(&v)
         return UIColor(red: CGFloat((v >> 16) & 0xff) / 255,
                        green: CGFloat((v >> 8) & 0xff) / 255,
                        blue: CGFloat(v & 0xff) / 255, alpha: 1)
@@ -535,7 +534,13 @@ final class CapRenderer {
             ? blurredBackground(img, canvas: canvas)
             : CIImage(color: Self.ciColor(project.backgroundHex))
                 .cropped(to: canvas)
-        let fgScale = max(canvas.width / extent.width, canvas.height / extent.height)
+        // PiP always fits the whole source (fill cropped a wide
+        // PiP to the canvas aspect, losing its sides); the main
+        // track follows the project's Fill/Fit framing choice.
+        let fgScale = canvasFitScale(
+            sourceW: Double(extent.width), sourceH: Double(extent.height),
+            canvasW: Double(canvas.width), canvasH: Double(canvas.height),
+            fitWhole: !includeBackground || project.fitWholeClip)
         if !includeBackground {
             // PiP overlay: no blurred/solid backing baked in, so the
             // area around the (scaled/positioned) clip stays
@@ -546,7 +551,8 @@ final class CapRenderer {
                     y: canvas.midY - extent.height * fgScale / 2 - extent.minY * fgScale))
                 .cropped(to: canvas)
         }
-        // Fill canvas (crop) like a phone editor; scale slider zooms further.
+        // Fill (crop) or Fit (whole clip over the background)
+        // per project framing; scale slider zooms further.
         let fg = img.transformed(by: CGAffineTransform(scaleX: fgScale, y: fgScale))
             .transformed(by: CGAffineTransform(
                 translationX: canvas.midX - extent.width * fgScale / 2 - extent.minX * fgScale,

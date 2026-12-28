@@ -14,7 +14,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Filters / Adjust (brightness contrast saturation exposure temp tint hue sharpen vignette grain fade HSL-ish) — Cap: 20 filters + full adjust sliders, apply-to-all.
 - Effects (video/body) — Cap: 24 effects incl blur/glow/shake/zoom punch/glitch/RGB/old film/light leak/strobe/mirror/kaleidoscope/fisheye/twirl/mosaic/posterize/invert/letterbox/chroma/sharpen/dreamy + retouch/relight/person cutout.
 - Mask (rect/ellipse/split, feather), chroma key, blend via opacity — Cap: mask+feather, chroma hue key, person segmentation cutout (Vision).
-- Canvas ratios 9:16/16:9/1:1/4:5/4:3, background blur/color — Cap: all.
+- Canvas ratios 9:16/16:9/1:1/4:5/4:3/3:4/2.35:1, background blur/color, Fill (crop) vs Fit (whole clip over background) framing — Cap: all, plus custom background color picker; PiP always fits whole source.
 - Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable on the preview canvas (tap select, drag move with center guides, pinch scale, two-finger rotate, selection box; keyframed items get a keyframe at the playhead) plus sliders/keyframes. Transition audio crossfades over the overlap.
 - Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
 - Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
@@ -25,7 +25,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Auto cut / beat sync — Cap: split-at-beats, auto beat detection.
 - Script to video — Cap: script lines → timed captions + TTS voice + gradient background.
 - Long video to shorts — Cap: split long clip into timed segments tool.
-- Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160, 24/30/60, never watermark, share/save Photos.
+- Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160 (short side, persisted choice), export-sheet 24/30/60 fps picker, output dimensions + size estimate shown, never watermark, share/save Photos.
 - Projects: save/open/duplicate-ish, autosave — Cap: local saved projects list.
 
 ## Honest gaps (cannot honestly replicate in a sideloaded offline app)

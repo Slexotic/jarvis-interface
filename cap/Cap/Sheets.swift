@@ -1727,19 +1727,31 @@ struct CanvasSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Ratio").font(.headline)
-            HStack(spacing: 10) {
+            // Wrapping grid: a single row of 7 ratio buttons
+            // overflowed the phone width.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)],
+                      spacing: 10) {
                 ForEach(CanvasRatio.allCases) { ratio in
                     Button(ratio.rawValue) {
                         store.mutate { $0.ratio = ratio }
                     }
                     .font(.subheadline.bold())
-                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .background(store.project.ratio == ratio
                                 ? CapTheme.accent : CapTheme.panelLight)
                     .foregroundColor(store.project.ratio == ratio ? .black : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
+            Text("Clip framing").font(.headline)
+            HStack(spacing: 10) {
+                framingButton("Fill canvas", fitWhole: false)
+                framingButton("Fit whole clip", fitWhole: true)
+            }
+            Text(store.project.fitWholeClip
+                 ? "Whole clip stays visible; the background below fills the rest."
+                 : "Clips cover the canvas and the overflow is cropped. Pick Fit to show the background.")
+                .font(.caption).foregroundColor(CapTheme.textDim)
             Toggle("Blurred background fill", isOn: Binding(
                 get: { store.project.backgroundBlur },
                 set: { v in store.mutate { $0.backgroundBlur = v } }))
@@ -1754,13 +1766,30 @@ struct CanvasSheet: View {
                         Circle().fill(Color(CapRenderer.color(hex)))
                             .frame(width: 36, height: 36)
                             .overlay {
-                                if store.project.backgroundHex == hex {
+                                // Ring only when this color is what
+                                // actually shows (blur off).
+                                if !store.project.backgroundBlur,
+                                   store.project.backgroundHex == hex {
                                     Circle().stroke(CapTheme.accent, lineWidth: 3)
                                 }
                             }
                     }
                 }
             }
+            ColorPicker("Custom color", selection: Binding(
+                get: { Color(CapRenderer.color(store.project.backgroundHex)) },
+                set: { color in
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                    UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+                    let hex = String(format: "#%02X%02X%02X",
+                                     Int(min(max(r, 0), 1) * 255),
+                                     Int(min(max(g, 0), 1) * 255),
+                                     Int(min(max(b, 0), 1) * 255))
+                    store.mutateContinuous {
+                        $0.backgroundHex = hex; $0.backgroundBlur = false
+                    }
+                }), supportsOpacity: false)
+                .tint(CapTheme.accent)
             Text("Frame rate").font(.headline)
             HStack(spacing: 10) {
                 ForEach([24, 30, 60], id: \.self) { fps in
@@ -1774,6 +1803,16 @@ struct CanvasSheet: View {
                 }
             }
         }
+    }
+    private func framingButton(_ title: String, fitWhole: Bool) -> some View {
+        Button(title) { store.mutate { $0.fitWholeClip = fitWhole } }
+            .font(.subheadline.bold())
+            .frame(maxWidth: .infinity).padding(.vertical, 10)
+            .background(store.project.fitWholeClip == fitWhole
+                        ? CapTheme.accent : CapTheme.panelLight)
+            .foregroundColor(store.project.fitWholeClip == fitWhole
+                             ? .black : .white)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 

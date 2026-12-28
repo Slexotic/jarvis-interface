@@ -262,7 +262,18 @@ final class CapStore: ObservableObject {
         }
     }
     func mutate(_ change: (inout CapProject) -> Void) {
-        pushUndo(); change(&project); save()
+        // No-op taps (same ratio/fps/color) must not push an undo
+        // snapshot and clear redo for a change that never happens.
+        var copy = project
+        change(&copy)
+        guard copy != project else { return }
+        pushUndo(); project = copy; save()
+    }
+    /// Continuous controls (color picker drag): apply + autosave
+    /// without an undo snapshot per intermediate value, like the
+    /// sliders.
+    func mutateContinuous(_ change: (inout CapProject) -> Void) {
+        change(&project); save()
     }
 
     var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } ?? project.overlayClips.first { $0.id == selectedClipID } }

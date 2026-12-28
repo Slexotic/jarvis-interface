@@ -1389,7 +1389,9 @@ struct EditorView: View {
 struct ExportSheet: View {
     @EnvironmentObject var store: CapStore
     @ObservedObject var exporter: CapExporter
-    @State private var resolution = 1080
+    @AppStorage("capExportResolution") private var resolution = 1080
+    @State private var exportFPS: Int? = nil
+    private var fps: Int { exportFPS ?? store.project.fps }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Export").font(.title3.bold())
@@ -1408,8 +1410,33 @@ struct ExportSheet: View {
                             .clipShape(Capsule())
                     }
                 }
-                Spacer()
-                Text("\(store.project.fps)fps").foregroundColor(CapTheme.textDim)
+            }
+            HStack(spacing: 10) {
+                ForEach([24, 30, 60], id: \.self) { rate in
+                    Button("\(rate)fps") { exportFPS = rate }
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(fps == rate ? CapTheme.accent : CapTheme.panelLight)
+                        .foregroundColor(fps == rate ? .black : .white)
+                        .clipShape(Capsule())
+                }
+            }
+            // What will actually be written: dimensions follow the
+            // ratio (resolution is the short side, so "1080p"
+            // portrait is 1080x1920), size from the same bit rate
+            // the exporter uses, plus ~192kbps audio.
+            let dims = exportDimensions(ratio: store.project.ratio,
+                                        resolution: resolution)
+            let estMB = store.project.duration
+                * Double(exportBitRate(width: dims.w, height: dims.h,
+                                       fps: fps) + 192_000) / 8 / 1_000_000
+            Text("\(dims.w) x \(dims.h) · \(fps)fps · "
+                 + String(format: "%.1fs", store.project.duration)
+                 + " · about " + String(format: "%.1f MB", estMB))
+                .font(.caption).foregroundColor(CapTheme.textDim)
+            if store.project.clips.isEmpty {
+                Text("Add a clip first")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
             }
             if exporter.isExporting {
                 ProgressView(value: exporter.progress)
@@ -1423,7 +1450,7 @@ struct ExportSheet: View {
             Button {
                 Task {
                     await exporter.export(project: store.project,
-                                          resolution: resolution) {
+                                          resolution: resolution, fps: fps) {
                         store.mediaURL($0)
                     }
                 }
