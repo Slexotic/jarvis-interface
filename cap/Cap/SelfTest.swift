@@ -1,9 +1,15 @@
 import Foundation
 import UIKit
+import AVFoundation
 
 enum SelfTest {
     static func runIfRequested() {
         guard ProcessInfo.processInfo.arguments.contains("-capSelfTest") else { return }
+        Task { @MainActor in await run() }
+    }
+
+    @MainActor
+    private static func run() async {
         var lines = ["SELFTEST RUNNING"]
         var failures = 0
         func check(_ name: String, _ ok: Bool) {
@@ -382,6 +388,104 @@ enum SelfTest {
                   && mCenter != nil && mCenter!.r > 0.8)
         } else {
             check("selftest media written", false)
+        }
+        // Export smoke: render a real 1s project (two-tone image +
+        // music) end-to-end and verify the file. Nothing before
+        // this exercised AVAssetWriter/ExportSession on CI, so a
+        // flipped, silent, wrong-size or empty export would have
+        // shipped. Top/bottom are compared against the preview
+        // renderer with the same sampler, so a vertical flip in
+        // the writer pixel-buffer path fails here.
+        func twoTonePNG(_ name: String) -> Bool {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let img = UIGraphicsImageRenderer(
+                size: CGSize(width: 64, height: 64), format: format)
+                .image { c in
+                    UIColor.red.setFill()
+                    c.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+                    UIColor.blue.setFill()
+                    c.fill(CGRect(x: 0, y: 32, width: 64, height: 32))
+                }
+            guard let data = img.pngData() else { return false }
+            return (try? data.write(to: mediaURL(name))) != nil
+        }
+        func sineWAV(_ name: String) -> Bool {
+            let rate = 44100
+            var data = Data()
+            func appendLE<T: FixedWidthInteger>(_ v: T) {
+                var x = v.littleEndian
+                withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
+            }
+            let samples = rate  // 1 second, mono 16-bit
+            data.append(contentsOf: Array("RIFF".utf8))
+            appendLE(UInt32(36 + samples * 2))
+            data.append(contentsOf: Array("WAVEfmt ".utf8))
+            appendLE(UInt32(16)); appendLE(UInt16(1)); appendLE(UInt16(1))
+            appendLE(UInt32(rate)); appendLE(UInt32(rate * 2))
+            appendLE(UInt16(2)); appendLE(UInt16(16))
+            data.append(contentsOf: Array("data".utf8))
+            appendLE(UInt32(samples * 2))
+            for i in 0..<samples {
+                let v = sin(2 * Double.pi * 440 * Double(i) / Double(rate))
+                appendLE(Int16(v * 16000))
+            }
+            return (try? data.write(to: mediaURL(name))) != nil
+        }
+        if twoTonePNG("selftest-twotone.png"), sineWAV("selftest-tone.wav") {
+            var exportProject = CapProject()
+            exportProject.ratio = .square
+            exportProject.fps = 24
+            exportProject.backgroundBlur = false
+            exportProject.clips = [Clip(fileName: "selftest-twotone.png",
+                                        name: "twotone", isImage: true,
+                                        sourceDuration: 1)]
+            exportProject.music = AudioTrack(fileName: "selftest-tone.wav",
+                                             name: "tone", sourceDuration: 1)
+            let previewFrame = CapRenderer.shared.frame(
+                project: exportProject, at: 0.5, scale: 0.25,
+                mediaURL: mediaURL)
+            let previewTop = pixel(previewFrame, 0.5, 0.25)
+            let previewBottom = pixel(previewFrame, 0.5, 0.75)
+            let exporter = CapExporter()
+            await exporter.export(project: exportProject, resolution: 720,
+                                  mediaURL: mediaURL)
+            check("export smoke status \(exporter.status)",
+                  exporter.exportedURL != nil)
+            if let url = exporter.exportedURL {
+                let attrs = try? FileManager.default.attributesOfItem(
+                    atPath: url.path)
+                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                let asset = AVURLAsset(url: url)
+                let vTrack = asset.tracks(withMediaType: .video).first
+                let natural = vTrack?.naturalSize ?? .zero
+                check("export smoke file size=\(size) dur=\(asset.duration.seconds)",
+                      size > 10000
+                      && asset.duration.seconds > 0.9
+                      && asset.duration.seconds < 1.3)
+                check("export smoke tracks \(natural)",
+                      abs(natural.width - 720) < 2
+                      && abs(natural.height - 720) < 2
+                      && !asset.tracks(withMediaType: .audio).isEmpty)
+                let gen = AVAssetImageGenerator(asset: asset)
+                gen.appliesPreferredTrackTransform = true
+                let cg = try? gen.copyCGImage(
+                    at: CMTime(seconds: 0.5, preferredTimescale: 600),
+                    actualTime: nil)
+                let exportedFrame = cg.map { UIImage(cgImage: $0) }
+                let exportTop = pixel(exportedFrame, 0.5, 0.25)
+                let exportBottom = pixel(exportedFrame, 0.5, 0.75)
+                check("export smoke orientation top=\(String(describing: exportTop)) bottom=\(String(describing: exportBottom))",
+                      previewTop != nil && previewBottom != nil
+                      && exportTop != nil && exportBottom != nil
+                      && abs(exportTop!.r - previewTop!.r) < 0.25
+                      && abs(exportTop!.b - previewTop!.b) < 0.25
+                      && abs(exportBottom!.r - previewBottom!.r) < 0.25
+                      && abs(exportBottom!.b - previewBottom!.b) < 0.25
+                      && abs(previewTop!.r - previewBottom!.r) > 0.5)
+            }
+        } else {
+            check("export smoke media written", false)
         }
         lines.append(failures == 0 ? "ALL SELFTESTS PASSED"
                      : "\(failures) SELFTEST(S) FAILED")

@@ -9,6 +9,7 @@ struct ToolSheet: View {
     var onImportPhotos: () -> Void
     var onImportFiles: () -> Void
     var onImportOverlay: () -> Void = {}
+    var onImportOverlayFiles: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,7 +30,7 @@ struct ToolSheet: View {
                     case .audio: AudioSheet(onImportFiles: onImportFiles)
                     case .text: TextSheet()
                     case .overlay: OverlaySheet(onImportPhotos: onImportOverlay,
-                                                onImportFiles: onImportFiles)
+                                                onImportFiles: onImportOverlayFiles)
                     case .effects: EffectsSheet()
                     case .filters: FiltersSheet()
                     case .adjust: AdjustSheet()
@@ -292,15 +293,19 @@ struct AudioSheet: View {
             }
             Divider().background(Color.white.opacity(0.12))
             Text("Sound effects (built in, free)").font(.headline)
+            Text("Effects sit on the voice track at the playhead — adding one replaces voiceover/TTS (undo restores it).")
+                .font(.caption).foregroundColor(CapTheme.textDim)
             HStack(spacing: 10) {
                 ForEach(SFXKind.allCases) { sfx in
                     Button {
                         Task {
                             if let name = SFXSynth.make(sfx, in: store.mediaDir) {
                                 await store.setMusic(fileName: name,
-                                                     name: sfx.rawValue, voice: true)
-                                store.project.voice?.start = store.playhead
-                                store.save()
+                                                     name: sfx.rawValue,
+                                                     voice: true,
+                                                     start: store.playhead)
+                            } else {
+                                store.status = "Sound effect failed"
                             }
                         }
                     } label: {
@@ -319,10 +324,14 @@ struct AudioSheet: View {
             Text("Voiceover").font(.headline)
             Button {
                 if recorder.isRecording {
+                    let startAt = store.playhead
                     recorder.stop { url in
-                        guard let url, let stored = try? store.copyIntoMedia(url) else { return }
+                        guard let url, let stored = try? store.copyIntoMedia(url) else {
+                            store.status = "Recording could not be saved"; return
+                        }
                         Task { await store.setMusic(fileName: stored,
-                                                    name: "Voiceover", voice: true) }
+                                                    name: "Voiceover", voice: true,
+                                                    start: startAt) }
                     }
                 } else {
                     recorder.start()
@@ -347,6 +356,20 @@ struct AudioSheet: View {
             }
             Text("\(store.project.beats.count) beats · clips snap in preview transport")
                 .font(.caption).foregroundColor(CapTheme.textDim)
+        }
+        .onAppear { recorder.onError = { store.status = $0 } }
+        .onDisappear {
+            // Swiping the sheet away mid-take used to lose it.
+            if recorder.isRecording {
+                let startAt = store.playhead
+                recorder.stop { url in
+                    guard let url,
+                          let stored = try? store.copyIntoMedia(url) else { return }
+                    Task { await store.setMusic(fileName: stored,
+                                                name: "Voiceover", voice: true,
+                                                start: startAt) }
+                }
+            }
         }
     }
     private func trackControls(title: String, isVoice: Bool) -> some View {
@@ -386,6 +409,13 @@ struct AudioSheet: View {
                     else { store.project.music?.start = v }
                     store.save()
                 }), range: 0...max(1, store.project.duration), format: "%.1fs")
+            CapSlider(title: "Speed", value: Binding(
+                get: { (isVoice ? store.project.voice : store.project.music)?.speed ?? 1 },
+                set: { v in
+                    if isVoice { store.project.voice?.speed = v }
+                    else { store.project.music?.speed = v }
+                    store.save()
+                }), range: 0.5...2, format: "%.2fx")
             let track = isVoice ? store.project.voice : store.project.music
             if let track, track.sourceDuration > 0.4 {
                 CapSlider(title: "Trim start", value: Binding(
@@ -540,18 +570,36 @@ enum SFXSynth {
 @MainActor
 final class VoiceRecorder: ObservableObject {
     @Published var isRecording = false
+    var onError: (String) -> Void = { _ in }
     private var recorder: AVAudioRecorder?
     private var url: URL?
+    private var starting = false
     func start() {
+        guard !isRecording, !starting else { return }
+        starting = true
         AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-            guard granted else { return }
-            Task { @MainActor in self?.begin() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.starting = false
+                guard granted else {
+                    self.onError("Microphone access denied — allow it in Settings")
+                    return
+                }
+                self.begin()
+            }
         }
     }
     private func begin() {
+        guard !isRecording else { return }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default)
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setActive(true)
+        } catch {
+            onError("Recording could not start: \(error.localizedDescription)")
+            return
+        }
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("voice-\(UUID().uuidString).m4a")
         let settings: [String: Any] = [
@@ -559,17 +607,26 @@ final class VoiceRecorder: ObservableObject {
             AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
-        recorder = try? AVAudioRecorder(url: file, settings: settings)
-        url = file
-        recorder?.record()
-        isRecording = true
+        do {
+            let rec = try AVAudioRecorder(url: file, settings: settings)
+            guard rec.record() else {
+                onError("Recording could not start"); return
+            }
+            recorder = rec; url = file; isRecording = true
+        } catch {
+            onError("Recording could not start: \(error.localizedDescription)")
+        }
     }
     func stop(completion: @escaping (URL?) -> Void) {
         recorder?.stop(); recorder = nil; isRecording = false
+        // Restore playback routing: leaving playAndRecord sent
+        // preview audio to the earpiece receiver.
+        try? AVAudioSession.sharedInstance().setCategory(.playback,
+                                                         options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
         completion(url)
     }
 }
-
 struct OverlayPositionSliders: View {
     @EnvironmentObject var store: CapStore
     var overlay: Overlay
@@ -635,9 +692,10 @@ struct OverlayColorRow: View {
 // MARK: Text
 struct TextSheet: View {
     @EnvironmentObject var store: CapStore
-    @State private var ttsText = ""
-    @State private var ttsRate = 0.5
-    @State private var ttsPitch = 1.0
+    @AppStorage("capTTSText") private var ttsText = ""
+    @AppStorage("capTTSRate") private var ttsRate = 0.5
+    @AppStorage("capTTSPitch") private var ttsPitch = 1.0
+    @State private var ttsGenerating = false
     /// Persisted TTS voice (AVSpeechSynthesisVoice identifier;
     /// empty = default en-US voice).
     @AppStorage("capTTSVoiceID") private var ttsVoiceID = ""
@@ -677,6 +735,12 @@ struct TextSheet: View {
                 .pickerStyle(.menu).tint(CapTheme.accent)
                 Spacer()
                 Button {
+                    TTSEngine.stopPreview()
+                } label: {
+                    Label("Stop", systemImage: "stop.circle")
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+                Button {
                     let sample = ttsText.trimmingCharacters(
                         in: .whitespacesAndNewlines)
                     TTSEngine.previewVoice(
@@ -690,10 +754,16 @@ struct TextSheet: View {
                 .buttonStyle(.bordered).tint(CapTheme.accent)
             }
             .onAppear { loadVoices() }
+            .onDisappear { TTSEngine.stopPreview() }
             Button {
-                let raw = ttsText.isEmpty ? (store.selectedOverlay?.text ?? "") : ttsText
-                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let typed = ttsText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = typed.isEmpty
+                    ? (store.selectedOverlay?.text ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    : typed
                 guard !text.isEmpty else { store.status = "Type text first"; return }
+                guard !ttsGenerating else { return }
+                ttsGenerating = true
                 let startAt = store.playhead
                 let generation = store.generationToken
                 Task {
@@ -703,13 +773,15 @@ struct TextSheet: View {
                         voiceIdentifier: ttsVoiceID.isEmpty ? nil : ttsVoiceID,
                         in: store.mediaDir) {
                         guard generation == store.generationToken else {
-                            store.status = "Voice cancelled — project changed"; return
+                            store.status = "Voice cancelled — project changed"
+                            ttsGenerating = false; return
                         }
                         await store.setMusic(fileName: name, name: "TTS voice",
                                              voice: true, start: startAt)
                     } else {
                         store.status = "Text to speech failed"
                     }
+                    ttsGenerating = false
                 }
                 store.status = "Generating voice…"
             } label: {
@@ -843,6 +915,10 @@ enum TTSEngine {
     /// Retained so a preview keeps speaking after the tap; a new
     /// preview stops the previous one.
     private static var previewSynth: AVSpeechSynthesizer? = nil
+    static func stopPreview() {
+        previewSynth?.stopSpeaking(at: .immediate)
+        previewSynth = nil
+    }
     static func previewVoice(text: String, rate: Float, pitch: Float,
                              voiceIdentifier: String?) {
         previewSynth?.stopSpeaking(at: .immediate)
@@ -872,16 +948,26 @@ enum TTSEngine {
         // local could be released mid-render, truncating the file.
         final class Box {
             let synth = AVSpeechSynthesizer()
+            let lock = NSLock()
             var file: AVAudioFile? = nil
             var failed = false
             var finished = false
         }
         let box = Box()
         return await withCheckedContinuation { continuation in
+            // Write callback and timeout race on different queues:
+            // claim the finish under a lock or the continuation can
+            // resume twice (crash).
             func finish(_ value: String?) {
-                guard !box.finished else { return }
+                box.lock.lock()
+                let already = box.finished
                 box.finished = true
-                if value == nil { try? FileManager.default.removeItem(at: url) }
+                box.lock.unlock()
+                guard !already else { return }
+                if value == nil {
+                    box.synth.stopSpeaking(at: .immediate)
+                    try? FileManager.default.removeItem(at: url)
+                }
                 continuation.resume(returning: value)
             }
             box.synth.write(utterance) { buffer in

@@ -102,8 +102,14 @@ struct EditorView: View {
                       allowedContentTypes: [.movie, .audio, .mp3, .mpeg4Audio,
                                             .wav, .image, .png, .jpeg],
                       allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
+            switch result {
+            case .success(let urls):
                 Task { await importFiles(urls) }
+            case .failure(let error):
+                importAsOverlay = false
+                if (error as NSError).code != CocoaError.Code.userCancelled.rawValue {
+                    store.status = "Import failed: \(error.localizedDescription)"
+                }
             }
         }
         .sheet(isPresented: $showExport) {
@@ -116,11 +122,21 @@ struct EditorView: View {
             pendingImport = nil
         }) { tool in
             ToolSheet(tool: tool,
-                      onImportPhotos: { pendingImport = "photos"; activeTool = nil },
-                      onImportFiles: { pendingImport = "files"; activeTool = nil },
+                      onImportPhotos: {
+                          importAsOverlay = false
+                          pendingImport = "photos"; activeTool = nil
+                      },
+                      onImportFiles: {
+                          importAsOverlay = false
+                          pendingImport = "files"; activeTool = nil
+                      },
                       onImportOverlay: {
                           importAsOverlay = true
                           pendingImport = "photos"; activeTool = nil
+                      },
+                      onImportOverlayFiles: {
+                          importAsOverlay = true
+                          pendingImport = "files"; activeTool = nil
                       })
                 .environmentObject(store)
                 .presentationDetents([.height(380), .large])
@@ -343,10 +359,10 @@ struct EditorView: View {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 44)).foregroundColor(CapTheme.accent)
                         Text("Add clips to start").font(.headline)
-                        Button("Add video / photo") { showPhotoPicker = true }
+                        Button("Add video / photo") { importAsOverlay = false; showPhotoPicker = true }
                             .buttonStyle(.borderedProminent)
                             .tint(CapTheme.accent).foregroundColor(.black)
-                        Button("Import from Files") { showFileImporter = true }
+                        Button("Import from Files") { importAsOverlay = false; showFileImporter = true }
                             .font(.caption).foregroundColor(CapTheme.textDim)
                     }
                 }
@@ -766,7 +782,7 @@ struct EditorView: View {
                     .zIndex(3)
                 }
             }
-            Button { showPhotoPicker = true } label: {
+            Button { importAsOverlay = false; showPhotoPicker = true } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "plus").font(.headline)
                     Text("Add").font(.caption2)
@@ -1187,6 +1203,11 @@ struct EditorView: View {
         guard store.project.duration > 0 else { return }
         if store.playhead >= store.project.duration - 0.05 { store.playhead = 0 }
         isPlaying = true
+        // Playback category: default soloAmbient respects the silent
+        // switch, and a leftover playAndRecord routes to earpiece.
+        try? AVAudioSession.sharedInstance().setCategory(.playback,
+                                                         options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
         // Audio preview from the shared audio composition.
         let built = CapExporter.audioBuild(project: store.project) {
             store.mediaURL($0)
@@ -1225,49 +1246,77 @@ struct EditorView: View {
 
     // MARK: Import
     private func importPhotos(_ items: [PhotosPickerItem]) async {
+        // Capture + clear now: a cancelled picker never calls this,
+        // and the flag must not leak into the next normal import
+        // (entry points above also clear it).
+        let asOverlay = importAsOverlay
+        importAsOverlay = false
+        var added = 0, failed = 0
         for item in items {
             let isImage = item.supportedContentTypes.contains { $0.conforms(to: .image) }
-            if !isImage, let movie = try? await item.loadTransferable(type: MovieFile.self) {
-                if let stored = try? store.copyIntoMedia(movie.url) {
-                    if importAsOverlay {
-                        await store.addOverlayClip(fileName: stored, name: "Overlay", isImage: false)
-                    } else {
-                        await store.addClip(fileName: stored,
-                                            name: "Clip \(store.project.clips.count + 1)",
-                                            isImage: false)
-                    }
-                }
+            var ok = false
+            if !isImage, let movie = try? await item.loadTransferable(type: MovieFile.self),
+               let stored = try? store.copyIntoMedia(movie.url) {
+                ok = asOverlay
+                    ? await store.addOverlayClip(fileName: stored, name: "Overlay", isImage: false)
+                    : await store.addClip(fileName: stored,
+                                          name: "Clip \(store.project.clips.count + 1)",
+                                          isImage: false)
+                try? FileManager.default.removeItem(at: movie.url)
             } else if isImage, let data = try? await item.loadTransferable(type: Data.self) {
                 let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
                 let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString + "." + ext)
                 if (try? data.write(to: tmp)) != nil,
                    let stored = try? store.copyIntoMedia(tmp) {
-                    if importAsOverlay {
-                        await store.addOverlayClip(fileName: stored, name: "Overlay photo", isImage: true)
-                    } else {
-                        await store.addClip(fileName: stored,
-                                            name: "Photo \(store.project.clips.count + 1)",
-                                            isImage: true)
-                    }
+                    ok = asOverlay
+                        ? await store.addOverlayClip(fileName: stored, name: "Overlay photo", isImage: true)
+                        : await store.addClip(fileName: stored,
+                                              name: "Photo \(store.project.clips.count + 1)",
+                                              isImage: true)
                 }
+                try? FileManager.default.removeItem(at: tmp)
             }
+            if ok { added += 1 } else { failed += 1 }
         }
-        importAsOverlay = false
+        if failed > 0 {
+            store.status = added > 0
+                ? "Added \(added), \(failed) could not be imported"
+                : "Import failed — could not read that media"
+        }
         renderPreview()
     }
     private func importFiles(_ urls: [URL]) async {
+        let asOverlay = importAsOverlay
+        importAsOverlay = false
+        var added = 0, failed = 0
         for url in urls {
             let ext = url.pathExtension.lowercased()
-            let isAudio = ["mp3", "m4a", "wav", "aac", "aiff", "flac"].contains(ext)
-            let isImage = ["png", "jpg", "jpeg", "heic", "gif", "webp"].contains(ext)
-            guard let stored = try? store.copyIntoMedia(url) else { continue }
-            let name = url.deletingPathExtension().lastPathComponent
-            if isAudio {
-                await store.setMusic(fileName: stored, name: name)
-            } else {
-                await store.addClip(fileName: stored, name: name, isImage: isImage)
+            let isAudio = ["mp3", "m4a", "wav", "aac", "aiff", "aif",
+                           "flac", "caf", "m4b", "opus"].contains(ext)
+            let isImage = ["png", "jpg", "jpeg", "heic", "heif", "gif",
+                           "webp", "tiff", "tif", "bmp"].contains(ext)
+            guard let stored = try? store.copyIntoMedia(url) else {
+                failed += 1; continue
             }
+            let name = url.deletingPathExtension().lastPathComponent
+            let ok: Bool
+            if isAudio {
+                // Audio cannot be a PiP overlay; it goes to music.
+                ok = await store.setMusic(fileName: stored, name: name)
+            } else if asOverlay {
+                ok = await store.addOverlayClip(fileName: stored, name: name,
+                                                isImage: isImage)
+            } else {
+                ok = await store.addClip(fileName: stored, name: name,
+                                         isImage: isImage)
+            }
+            if ok { added += 1 } else { failed += 1 }
+        }
+        if failed > 0 {
+            store.status = added > 0
+                ? "Added \(added), \(failed) could not be imported"
+                : "Import failed — could not read that media"
         }
         renderPreview()
     }

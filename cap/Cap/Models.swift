@@ -962,11 +962,19 @@ extension CapProject {
         beats = beats.filter { $0 >= 0 }.sorted()
         func cleanAudio(_ track: inout AudioTrack?) {
             guard var t = track else { return }
-            t.start = max(0, t.start)
-            t.trimStart = max(0, t.trimStart)
-            if let end = t.trimEnd, end <= t.trimStart { t.trimEnd = nil }
-            t.speed = min(max(t.speed, 0.1), 10)
-            t.volume = min(max(t.volume, 0), 1.5)
+            t.sourceDuration = t.sourceDuration.isFinite
+                ? min(max(t.sourceDuration, 0), 86400) : 0
+            t.start = min(max(t.start.isFinite ? t.start : 0, 0), 86400)
+            t.trimStart = min(max(t.trimStart.isFinite ? t.trimStart : 0, 0),
+                              t.sourceDuration)
+            if let end = t.trimEnd {
+                t.trimEnd = (end > t.trimStart && end.isFinite)
+                    ? min(end, t.sourceDuration) : nil
+            }
+            t.fadeIn = min(max(t.fadeIn.isFinite ? t.fadeIn : 0, 0), 30)
+            t.fadeOut = min(max(t.fadeOut.isFinite ? t.fadeOut : 0, 0), 30)
+            t.speed = min(max(t.speed.isFinite ? t.speed : 1, 0.1), 10)
+            t.volume = min(max(t.volume.isFinite ? t.volume : 0.8, 0), 1.5)
             track = t
         }
         cleanAudio(&music)

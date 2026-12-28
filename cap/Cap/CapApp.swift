@@ -64,6 +64,7 @@ struct RootView: View {
             }
             bottomNav
         }
+        .onAppear { store.refreshSaved() }
     }
 
     private var header: some View {
@@ -89,8 +90,7 @@ struct RootView: View {
 
     private var newProjectButton: some View {
         Button {
-            store.newProject()
-            inEditor = true
+            if store.newProject() { inEditor = true }
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: "plus")
@@ -163,7 +163,7 @@ struct RootView: View {
     }
     private func templateCard(_ title: String, _ icon: String, _ colors: [Color]) -> some View {
         Button {
-            store.newProject()
+            guard store.newProject() else { return }
             store.project.name = title
             store.project.pendingTemplate = title
             if title == "Cinematic" { store.project.ratio = .landscape }
@@ -230,8 +230,12 @@ struct RootView: View {
                         inEditor = true
                     }
                 }
-                ForEach(store.savedProjects) { info in
-                    projectRow(name: info.name, detail: "Saved project") {
+                // Current project already has its own row above; its
+                // saved file would duplicate it here.
+                ForEach(store.savedProjects.filter {
+                    $0.fileName != "saved-\(store.project.id.uuidString).json"
+                }) { info in
+                    projectRow(name: info.name, detail: info.detail) {
                         if store.openSaved(info) { inEditor = true }
                     }
                     .contextMenu {
@@ -291,7 +295,7 @@ struct RootView: View {
     private func navItem(_ index: Int, _ icon: String, _ title: String) -> some View {
         Button {
             tab = index
-            if index == 2 { store.newProject(); inEditor = true }
+            if index == 2, store.newProject() { inEditor = true }
             if index == 0, store.project.hasContent { inEditor = true }
             if index == 1 {
                 if store.project.hasContent {
@@ -317,6 +321,7 @@ struct RootView: View {
     }
 
     private func timeText(_ t: Double) -> String {
-        String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
+        let secs = Int(min(max(t.isFinite ? t : 0, 0), 359999))
+        return String(format: "%d:%02d", secs / 60, secs % 60)
     }
 }

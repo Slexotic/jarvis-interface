@@ -1,11 +1,13 @@
 import Foundation
 import AVFoundation
 import SwiftUI
+import UIKit
 
 struct SavedProjectInfo: Identifiable, Equatable {
     var fileName: String
     var name: String
     var modified: Date
+    var detail = "Saved project"
     var id: String { fileName }
 }
 
@@ -23,6 +25,9 @@ final class CapStore: ObservableObject {
     var generationToken: Int { projectGeneration }
     private var lastSavedData: Data? = nil
     private var saveFailed = false
+    /// Project whose saved file the user deleted while it was open:
+    /// auto-archive must not resurrect it on the next switch.
+    private var deletedSavedID: UUID? = nil
 
     private var undoStack: [CapProject] = []
     private var redoStack: [CapProject] = []
@@ -96,6 +101,9 @@ final class CapStore: ObservableObject {
         do {
             let data = try JSONEncoder().encode(project)
             try data.write(to: savedURL(for: project), options: .atomic)
+            try data.write(to: projectURL, options: .atomic)
+            lastSavedData = data
+            deletedSavedID = nil
             refreshSaved()
             status = "Project saved"
             return true
@@ -104,10 +112,19 @@ final class CapStore: ObservableObject {
             return false
         }
     }
-    private func archiveCurrent() {
-        guard project.hasContent else { return }
-        if let data = try? JSONEncoder().encode(project) {
-            try? data.write(to: savedURL(for: project), options: .atomic)
+    /// False when archiving failed: callers must NOT switch away,
+    /// or the current edit is overwritten with no copy left.
+    private func archiveCurrent() -> Bool {
+        guard project.hasContent, project.id != deletedSavedID else {
+            return true
+        }
+        do {
+            let data = try JSONEncoder().encode(project)
+            try data.write(to: savedURL(for: project), options: .atomic)
+            return true
+        } catch {
+            status = "Could not save current project: \(error.localizedDescription)"
+            return false
         }
     }
     func refreshSaved() {
@@ -120,13 +137,19 @@ final class CapStore: ObservableObject {
                     .attributesOfItem(atPath: url.path))?[.modificationDate]
                     as? Date ?? .distantPast
                 var name = String(file.dropFirst(6).dropLast(5))
+                var detail = "Saved project"
                 if let data = try? Data(contentsOf: url),
-                   let p = try? JSONDecoder().decode(CapProject.self, from: data),
-                   !p.name.isEmpty {
-                    name = p.name
+                   let p = try? JSONDecoder().decode(CapProject.self, from: data) {
+                    if !p.name.isEmpty { name = p.name }
+                    let secs = Int(min(max(p.duration, 0), 359999))
+                    detail = "\(p.clips.count) clips · \(secs / 60):"
+                        + String(format: "%02d", secs % 60)
+                        + " · \(p.ratio.rawValue)"
+                } else {
+                    detail = "Unreadable saved project"
                 }
                 return SavedProjectInfo(fileName: file, name: name,
-                                        modified: modified)
+                                        modified: modified, detail: detail)
             }
             .sorted { $0.modified > $1.modified }
     }
@@ -144,8 +167,11 @@ final class CapStore: ObservableObject {
             status = "Already editing \(p.name)"
             return true
         }
-        archiveCurrent()
-        pushUndo()
+        guard archiveCurrent() else { return false }
+        // Undo must not cross project boundaries: undoing past a
+        // switch then editing cleared redo and destroyed the new
+        // project. The outgoing edit is archived above instead.
+        undoStack.removeAll(); redoStack.removeAll()
         project = p
         projectGeneration += 1
         playhead = 0; selectedClipID = nil; selectedOverlayID = nil
@@ -153,8 +179,11 @@ final class CapStore: ObservableObject {
         // Migrate legacy name-based file to the id filename.
         let target = savedURL(for: p)
         if url != target {
-            try? FileManager.default.removeItem(at: url)
-            try? data.write(to: target, options: .atomic)
+            // Write the replacement BEFORE deleting the legacy file:
+            // delete-then-failed-write lost the saved copy for good.
+            if (try? data.write(to: target, options: .atomic)) != nil {
+                try? FileManager.default.removeItem(at: url)
+            }
             refreshSaved()
         }
         save()
@@ -162,8 +191,14 @@ final class CapStore: ObservableObject {
         return true
     }
     func deleteSaved(_ info: SavedProjectInfo) {
-        try? FileManager.default.removeItem(
-            at: docs.appendingPathComponent(info.fileName))
+        let url = docs.appendingPathComponent(info.fileName)
+        try? FileManager.default.removeItem(at: url)
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            status = "Could not delete \(info.name)"; return
+        }
+        if info.fileName == "saved-\(project.id.uuidString).json" {
+            deletedSavedID = project.id
+        }
         refreshSaved()
         status = "Deleted \(info.name)"
     }
@@ -172,22 +207,28 @@ final class CapStore: ObservableObject {
         guard let data = try? Data(contentsOf: url),
               var p = try? JSONDecoder().decode(CapProject.self, from: data)
         else { status = "Could not duplicate \(info.name)"; return }
+        p.sanitize()
         p.id = UUID()
         p.name += " copy"
-        if let encoded = try? JSONEncoder().encode(p) {
-            try? encoded.write(to: savedURL(for: p), options: .atomic)
+        do {
+            let encoded = try JSONEncoder().encode(p)
+            try encoded.write(to: savedURL(for: p), options: .atomic)
             refreshSaved()
             status = "Duplicated \(info.name)"
+        } catch {
+            status = "Duplicate failed: \(error.localizedDescription)"
         }
     }
-    func newProject() {
-        archiveCurrent()
-        pushUndo()
+    @discardableResult
+    func newProject() -> Bool {
+        guard archiveCurrent() else { return false }
+        undoStack.removeAll(); redoStack.removeAll()
         project = CapProject()
         projectGeneration += 1
         playhead = 0; selectedClipID = nil; selectedOverlayID = nil
         lastSavedData = nil
         save(); refreshSaved(); status = "New project"
+        return true
     }
 
     // MARK: Undo
@@ -269,11 +310,20 @@ final class CapStore: ObservableObject {
     func addClip(fileName: String, name: String, isImage: Bool) async -> Bool {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0
-        if !isImage {
-            let asset = AVURLAsset(url: mediaURL(fileName))
-            if let d = try? await asset.load(.duration), d.seconds.isFinite, d.seconds > 0 {
-                dur = d.seconds
+        if isImage {
+            guard UIImage(contentsOfFile: mediaURL(fileName).path) != nil else {
+                status = "Could not read that image"; return false
             }
+        } else {
+            // Reject corrupt/unsupported/audio-only files instead of
+            // adding a fake 3s black clip reported as success.
+            let asset = AVURLAsset(url: mediaURL(fileName))
+            guard !asset.tracks(withMediaType: .video).isEmpty,
+                  let d = try? await asset.load(.duration),
+                  d.seconds.isFinite, d.seconds > 0 else {
+                status = "Could not read that video"; return false
+            }
+            dur = d.seconds
         }
         guard generation == projectGeneration else {
             status = "Import cancelled — project changed"; return false
@@ -291,16 +341,30 @@ final class CapStore: ObservableObject {
                   start: Double? = nil) async -> Bool {
         let generation = projectGeneration
         let asset = AVURLAsset(url: mediaURL(fileName))
-        var dur = 0.0
-        if let d = try? await asset.load(.duration), d.seconds.isFinite { dur = d.seconds }
+        guard !asset.tracks(withMediaType: .audio).isEmpty,
+              let d = try? await asset.load(.duration),
+              d.seconds.isFinite, d.seconds > 0 else {
+            // Do not replace existing music with an unreadable file.
+            status = "Could not read that audio"; return false
+        }
+        let dur = d.seconds
         guard generation == projectGeneration else {
             status = "Import cancelled — project changed"; return false
         }
         pushUndo()
         var track = AudioTrack(fileName: fileName, name: name, sourceDuration: dur)
-        if let start { track.start = max(0, start) }
+        if let start {
+            // Clamp inside the project: at/past the end the exporter
+            // drops the track, so "added" would be inaudible.
+            track.start = project.duration > 0
+                ? min(max(0, start), max(0, project.duration - 0.1))
+                : max(0, start)
+        }
+        let replaced = voice ? project.voice : project.music
         if voice { project.voice = track } else { project.music = track }
-        save(); status = voice ? "Voiceover added" : "Music added: \(name)"
+        save()
+        status = replaced.map { "\(name) replaced \($0.name) (undo to restore)" }
+            ?? (voice ? "\(name) added" : "Music added: \(name)")
         return true
     }
 
@@ -447,17 +511,25 @@ final class CapStore: ObservableObject {
             : "Add another clip for a transition"
     }
 
-    func addOverlayClip(fileName: String, name: String, isImage: Bool) async {
+    @discardableResult
+    func addOverlayClip(fileName: String, name: String, isImage: Bool) async -> Bool {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0
-        if !isImage {
-            let asset = AVURLAsset(url: mediaURL(fileName))
-            if let d = try? await asset.load(.duration), d.seconds.isFinite, d.seconds > 0 {
-                dur = d.seconds
+        if isImage {
+            guard UIImage(contentsOfFile: mediaURL(fileName).path) != nil else {
+                status = "Could not read that image"; return false
             }
+        } else {
+            let asset = AVURLAsset(url: mediaURL(fileName))
+            guard !asset.tracks(withMediaType: .video).isEmpty,
+                  let d = try? await asset.load(.duration),
+                  d.seconds.isFinite, d.seconds > 0 else {
+                status = "Could not read that video"; return false
+            }
+            dur = d.seconds
         }
         guard generation == projectGeneration else {
-            status = "Import cancelled — project changed"; return
+            status = "Import cancelled — project changed"; return false
         }
         pushUndo()
         var clip = Clip(fileName: fileName, name: name, isImage: isImage, sourceDuration: dur)
@@ -467,6 +539,7 @@ final class CapStore: ObservableObject {
         project.overlayClips.append(clip)
         selectedClipID = clip.id; selectedOverlayID = nil
         save(); status = "Overlay added — drag sliders in Edit"
+        return true
     }
 
     // MARK: Overlays
@@ -699,10 +772,10 @@ final class CapStore: ObservableObject {
 
     // MARK: Beats
     func addBeat() {
+        guard !project.beats.contains(where: { abs($0 - playhead) < 0.03 })
+        else { status = "Beat already there"; return }
         pushUndo()
-        if !project.beats.contains(where: { abs($0 - playhead) < 0.03 }) {
-            project.beats.append(playhead); project.beats.sort()
-        }
+        project.beats.append(playhead); project.beats.sort()
         save(); status = "Beat marker added"
     }
     func generateBeats(bpm: Double) {
@@ -720,11 +793,18 @@ final class CapStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let sourceBeats = BeatDetector.detect(url: url, maxTime: 600)
             await MainActor.run {
-                guard generation == self.projectGeneration else { return }
+                guard generation == self.projectGeneration else {
+                    self.status = "Beat detection cancelled — project changed"
+                    return
+                }
                 // Detector times are music-source seconds; map them onto
                 // the project timeline (music start/trim/speed applied).
                 let speed = max(0.1, music.speed)
+                // Only beats inside the audible trim range: outside
+                // it they marked silence where music is not playing.
+                let trimEnd = music.trimEnd ?? music.sourceDuration
                 let beats = sourceBeats
+                    .filter { $0 >= music.trimStart && $0 <= trimEnd }
                     .map { music.start + ($0 - music.trimStart) / speed }
                     .filter { $0 >= 0 && $0 <= self.project.duration }
                 if beats.isEmpty { self.status = "No beats detected" }
