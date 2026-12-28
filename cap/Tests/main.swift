@@ -532,10 +532,10 @@ var transClip = plainPieces[0]
 transClip.transition = .fade
 check("merge rejects transition on cut",
       mergedClip(transClip, plainPieces[1]) == nil)
-var revClip = Clip(fileName: "r.mp4", name: "r", isImage: false,
+var revSplitClip = Clip(fileName: "r.mp4", name: "r", isImage: false,
                    sourceDuration: 10)
-revClip.reverse = true
-let revPieces = splitClipPieces(revClip, atLocalPoints: [4])
+revSplitClip.reverse = true
+let revPieces = splitClipPieces(revSplitClip, atLocalPoints: [4])
 let revMerged = mergedClip(revPieces[0], revPieces[1])
 check("reverse split/merge roundtrip",
       revPieces.count == 2
@@ -544,10 +544,10 @@ check("reverse split/merge roundtrip",
       && revMerged != nil
       && abs((revMerged?.duration ?? 0) - 10) < 0.001
       && revMerged?.trimStart == 0)
-var freezeClip = Clip(fileName: "f2.mp4", name: "f2", isImage: false,
+var freezeSplitClip = Clip(fileName: "f2.mp4", name: "f2", isImage: false,
                       sourceDuration: 10)
-freezeClip.trimStart = 3; freezeClip.trimEnd = 6; freezeClip.freeze = true
-let freezePieces = splitClipPieces(freezeClip, atLocalPoints: [1])
+freezeSplitClip.trimStart = 3; freezeSplitClip.trimEnd = 6; freezeSplitClip.freeze = true
+let freezePieces = splitClipPieces(freezeSplitClip, atLocalPoints: [1])
 let freezeMerged = mergedClip(freezePieces[0], freezePieces[1])
 check("freeze split/merge roundtrip",
       freezePieces.count == 2
