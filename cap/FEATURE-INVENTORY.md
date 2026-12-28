@@ -7,7 +7,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 
 ## Core editor
 - Multi-track timeline, trim/split/merge/duplicate/delete/reorder — Cap: main track + overlay/text/sticker/caption rows + music + voice rows; split/duplicate/delete/reorder/trim/speed.
-- Keyframes (position/scale/rotation/opacity) — Cap: clips + overlays, add at playhead, interpolated.
+- Keyframes (position/scale/rotation/opacity) — Cap: clips + overlays, add at playhead, interpolated; transform sliders (Edit/Keyframe/Text/Sticker) read/write the value at the playhead, writing a keyframe there when keyframes exist; clip position X/Y sliders included.
 - Speed: normal 0.1–10x, curve (Montage/Hero/Bullet/Flash/Ramp/Smooth), reverse, freeze — Cap: all.
 - Transitions library — Cap: 19 kinds, duration control, between-clip diamond.
 - Animation In/Out/Combo — Cap: 13 kinds on clips + overlays, in/out duration slider (0.1–2s, clamped to item), combo loops ping-pong.

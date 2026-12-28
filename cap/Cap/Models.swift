@@ -522,12 +522,56 @@ func upsertKeyframe(_ kfs: inout [Keyframe], at t: Double,
     kfs.sort { $0.time < $1.time }
 }
 
+/// One component of a clip/overlay transform, for slider bindings.
+enum TransformField {
+    case x, y, scale, rotation, opacity
+}
+
 extension Overlay {
     /// Current transform at a local time (keyframe-interpolated).
     func transform(atLocal t: Double)
         -> (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double) {
         interpolateKeyframes(keyframes, at: t,
                              fallback: (x, y, scale, rotation, opacity))
+    }
+    func transformValue(_ field: TransformField, atLocal t: Double) -> Double {
+        let tr = transform(atLocal: t)
+        switch field {
+        case .x: return tr.x
+        case .y: return tr.y
+        case .scale: return tr.scale
+        case .rotation: return tr.rotation
+        case .opacity: return tr.opacity
+        }
+    }
+    /// Slider write: with keyframes present the renderer ignores the
+    /// base values, so the change must land in a keyframe at the
+    /// playhead (other components keep their interpolated values).
+    /// Writing base alone made every transform slider a no-op on a
+    /// keyframed item — including the Keyframe sheet's own workflow.
+    mutating func setTransformValue(_ field: TransformField, _ value: Double,
+                                    atLocal t: Double) {
+        if keyframes.isEmpty {
+            switch field {
+            case .x: x = value
+            case .y: y = value
+            case .scale: scale = value
+            case .rotation: rotation = value
+            case .opacity: opacity = value
+            }
+        } else {
+            var tr = transform(atLocal: t)
+            switch field {
+            case .x: tr.x = value
+            case .y: tr.y = value
+            case .scale: tr.scale = value
+            case .rotation: tr.rotation = value
+            case .opacity: tr.opacity = value
+            }
+            upsertKeyframe(&keyframes, at: t, x: tr.x, y: tr.y,
+                           scale: tr.scale, rotation: tr.rotation,
+                           opacity: tr.opacity)
+        }
     }
     mutating func setPreviewTransform(atLocal t: Double, x newX: Double,
                                       y newY: Double, scale newScale: Double,
@@ -547,6 +591,41 @@ extension Clip {
         -> (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double) {
         interpolateKeyframes(keyframes, at: t,
                              fallback: (posX, posY, scale, rotation, opacity))
+    }
+    func transformValue(_ field: TransformField, atLocal t: Double) -> Double {
+        let tr = transform(atLocal: t)
+        switch field {
+        case .x: return tr.x
+        case .y: return tr.y
+        case .scale: return tr.scale
+        case .rotation: return tr.rotation
+        case .opacity: return tr.opacity
+        }
+    }
+    /// Slider write, keyframe-aware like Overlay.setTransformValue.
+    mutating func setTransformValue(_ field: TransformField, _ value: Double,
+                                    atLocal t: Double) {
+        if keyframes.isEmpty {
+            switch field {
+            case .x: posX = value
+            case .y: posY = value
+            case .scale: scale = value
+            case .rotation: rotation = value
+            case .opacity: opacity = value
+            }
+        } else {
+            var tr = transform(atLocal: t)
+            switch field {
+            case .x: tr.x = value
+            case .y: tr.y = value
+            case .scale: tr.scale = value
+            case .rotation: tr.rotation = value
+            case .opacity: tr.opacity = value
+            }
+            upsertKeyframe(&keyframes, at: t, x: tr.x, y: tr.y,
+                           scale: tr.scale, rotation: tr.rotation,
+                           opacity: tr.opacity)
+        }
     }
     mutating func setPreviewTransform(atLocal t: Double, x newX: Double,
                                       y newY: Double, scale newScale: Double,
@@ -860,6 +939,20 @@ extension CapProject {
                 kfs[i].x = min(max(kfs[i].x, -1), 2)
                 kfs[i].y = min(max(kfs[i].y, -1), 2)
             }
+            // Sort + drop near-duplicates (double-tapped Add used to
+            // stack keyframes at one time; interpolation between
+            // coincident points is ill-defined). Keep the later one,
+            // matching upsertKeyframe's 40ms replacement window.
+            kfs.sort { $0.time < $1.time }
+            var deduped: [Keyframe] = []
+            for kf in kfs {
+                if let last = deduped.last, kf.time - last.time <= 0.04 {
+                    deduped[deduped.count - 1] = kf
+                } else {
+                    deduped.append(kf)
+                }
+            }
+            kfs = deduped
         }
         for i in clips.indices { cleanKeyframes(&clips[i].keyframes) }
         for i in overlayClips.indices {

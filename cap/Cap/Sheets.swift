@@ -149,16 +149,29 @@ struct EditSheet: View {
                         get: { clip.audioFadeOut },
                         set: { v in store.updateClip { $0.audioFadeOut = v } }),
                         range: 0...3, format: "%.1fs")
+                    // Transform sliders are keyframe-aware: they read
+                    // and write the value at the playhead, since the
+                    // renderer ignores base values once keyframes exist.
+                    CapSlider(title: "Position X", value: Binding(
+                        get: { store.clipTransformValue(.x) },
+                        set: { store.setClipTransformValue(.x, $0) }),
+                        range: -0.1...1.1)
+                    CapSlider(title: "Position Y", value: Binding(
+                        get: { store.clipTransformValue(.y) },
+                        set: { store.setClipTransformValue(.y, $0) }),
+                        range: -0.1...1.1)
                     CapSlider(title: "Scale", value: Binding(
-                        get: { clip.scale },
-                        set: { v in store.updateClip { $0.scale = v } }), range: 0.3...3)
+                        get: { store.clipTransformValue(.scale) },
+                        set: { store.setClipTransformValue(.scale, $0) }),
+                        range: 0.3...3)
                     CapSlider(title: "Rotation", value: Binding(
-                        get: { clip.rotation },
-                        set: { v in store.updateClip { $0.rotation = v } }),
+                        get: { store.clipTransformValue(.rotation) },
+                        set: { store.setClipTransformValue(.rotation, $0) }),
                         range: -180...180, format: "%.0f°")
                     CapSlider(title: "Opacity", value: Binding(
-                        get: { clip.opacity },
-                        set: { v in store.updateClip { $0.opacity = v } }), range: 0...1)
+                        get: { store.clipTransformValue(.opacity) },
+                        set: { store.setClipTransformValue(.opacity, $0) }),
+                        range: 0...1)
                     HStack(spacing: 10) {
                         toggleChip("Reverse", clip.reverse) {
                             store.updateClipDiscrete { $0.reverse.toggle() }
@@ -562,19 +575,29 @@ struct OverlayPositionSliders: View {
     var overlay: Overlay
     var body: some View {
         VStack(spacing: 10) {
+            // Keyframe-aware (value at the playhead); position range
+            // matches the preview-drag clamp so a dragged item's
+            // slider is never out of range.
             CapSlider(title: "Position X", value: Binding(
-                get: { overlay.x },
-                set: { v in store.updateOverlay { $0.x = v } }), range: 0...1)
+                get: { store.overlayTransformValue(.x) },
+                set: { store.setOverlayTransformValue(.x, $0) }),
+                range: -0.1...1.1)
             CapSlider(title: "Position Y", value: Binding(
-                get: { overlay.y },
-                set: { v in store.updateOverlay { $0.y = v } }), range: 0...1)
+                get: { store.overlayTransformValue(.y) },
+                set: { store.setOverlayTransformValue(.y, $0) }),
+                range: -0.1...1.1)
             CapSlider(title: "Scale", value: Binding(
-                get: { overlay.scale },
-                set: { v in store.updateOverlay { $0.scale = v } }), range: 0.2...3)
+                get: { store.overlayTransformValue(.scale) },
+                set: { store.setOverlayTransformValue(.scale, $0) }),
+                range: 0.2...3)
             CapSlider(title: "Rotation", value: Binding(
-                get: { overlay.rotation },
-                set: { v in store.updateOverlay { $0.rotation = v } }),
+                get: { store.overlayTransformValue(.rotation) },
+                set: { store.setOverlayTransformValue(.rotation, $0) }),
                 range: -180...180, format: "%.0f°")
+            CapSlider(title: "Opacity", value: Binding(
+                get: { store.overlayTransformValue(.opacity) },
+                set: { store.setOverlayTransformValue(.opacity, $0) }),
+                range: 0...1)
             CapSlider(title: "Start", value: Binding(
                 get: { overlay.start },
                 set: { v in store.updateOverlay { $0.start = v } }),
@@ -760,10 +783,6 @@ struct TextSheet: View {
                 get: { overlay.letterSpacing },
                 set: { v in store.updateOverlay { $0.letterSpacing = v } }),
                 range: 0...30, format: "%.0f")
-            CapSlider(title: "Opacity", value: Binding(
-                get: { overlay.opacity },
-                set: { v in store.updateOverlay { $0.opacity = v } }),
-                range: 0...1)
             HStack(spacing: 8) {
                 Text("Background").font(.subheadline)
                 Button("None") {
@@ -785,35 +804,10 @@ struct TextSheet: View {
                     set: { v in store.updateOverlayDiscrete { $0.karaoke = v } }))
                     .tint(CapTheme.accent)
             }
-            positionSliders(overlay)
+            OverlayPositionSliders(overlay: overlay)
             Button(role: .destructive) { store.deleteSelected() } label: {
                 Label("Delete text", systemImage: "trash")
             }
-        }
-    }
-    func positionSliders(_ overlay: Overlay) -> some View {
-        VStack(spacing: 10) {
-            CapSlider(title: "Position X", value: Binding(
-                get: { overlay.x },
-                set: { v in store.updateOverlay { $0.x = v } }), range: 0...1)
-            CapSlider(title: "Position Y", value: Binding(
-                get: { overlay.y },
-                set: { v in store.updateOverlay { $0.y = v } }), range: 0...1)
-            CapSlider(title: "Scale", value: Binding(
-                get: { overlay.scale },
-                set: { v in store.updateOverlay { $0.scale = v } }), range: 0.2...3)
-            CapSlider(title: "Rotation", value: Binding(
-                get: { overlay.rotation },
-                set: { v in store.updateOverlay { $0.rotation = v } }),
-                range: -180...180, format: "%.0f°")
-            CapSlider(title: "Start", value: Binding(
-                get: { overlay.start },
-                set: { v in store.updateOverlay { $0.start = v } }),
-                range: 0...max(1, store.project.duration), format: "%.1fs")
-            CapSlider(title: "Duration", value: Binding(
-                get: { overlay.duration },
-                set: { v in store.updateOverlay { $0.duration = v } }),
-                range: 0.3...max(1, store.project.duration), format: "%.1fs")
         }
     }
     func colorRow(title: String, current: String,
@@ -1234,17 +1228,27 @@ struct KeyframeSheet: View {
             if let clip = store.selectedClip {
                 Text("\(clip.keyframes.count) keyframes on \(clip.name)")
                     .font(.subheadline)
+                CapSlider(title: "Position X", value: Binding(
+                    get: { store.clipTransformValue(.x) },
+                    set: { store.setClipTransformValue(.x, $0) }),
+                    range: -0.1...1.1)
+                CapSlider(title: "Position Y", value: Binding(
+                    get: { store.clipTransformValue(.y) },
+                    set: { store.setClipTransformValue(.y, $0) }),
+                    range: -0.1...1.1)
                 CapSlider(title: "Scale", value: Binding(
-                    get: { clip.scale },
-                    set: { v in store.updateClip { $0.scale = v } }), range: 0.3...3)
+                    get: { store.clipTransformValue(.scale) },
+                    set: { store.setClipTransformValue(.scale, $0) }),
+                    range: 0.3...3)
                 CapSlider(title: "Rotation", value: Binding(
-                    get: { clip.rotation },
-                    set: { v in store.updateClip { $0.rotation = v } }),
+                    get: { store.clipTransformValue(.rotation) },
+                    set: { store.setClipTransformValue(.rotation, $0) }),
                     range: -180...180, format: "%.0f°")
                 CapSlider(title: "Opacity", value: Binding(
-                    get: { clip.opacity },
-                    set: { v in store.updateClip { $0.opacity = v } }), range: 0...1)
-                Text("Tip: add a keyframe, move the playhead, change scale/rotation/opacity, add another — Cap animates between them.")
+                    get: { store.clipTransformValue(.opacity) },
+                    set: { store.setClipTransformValue(.opacity, $0) }),
+                    range: 0...1)
+                Text("Tip: add a keyframe, move the playhead, then change position/scale/rotation/opacity — the sliders write a keyframe at the playhead and Cap animates between them.")
                     .font(.caption).foregroundColor(CapTheme.textDim)
             } else if let overlay = store.selectedOverlay {
                 Text("\(overlay.keyframes.count) keyframes on overlay")

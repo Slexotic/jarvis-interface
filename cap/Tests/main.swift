@@ -333,5 +333,53 @@ check("transition audio crossfade fades",
       && transitionAudioFades(project: xfade, index: 0).fadeIn == 0
       && transitionAudioFades(project: xfade, index: 1).fadeIn == 2
       && transitionAudioFades(project: xfade, index: 9).fadeIn == 0)
+// Keyframe-aware transform sliders (cycle 13): writing base values
+// was invisible once keyframes existed.
+var sliderClip = Clip(fileName: "s.mp4", name: "s", isImage: false,
+                      sourceDuration: 6)
+sliderClip.setTransformValue(.scale, 1.5, atLocal: 2)
+check("slider writes base without keyframes",
+      sliderClip.scale == 1.5 && sliderClip.keyframes.isEmpty
+      && sliderClip.transformValue(.scale, atLocal: 2) == 1.5)
+sliderClip.keyframes = [Keyframe(time: 0, x: 0.5, y: 0.5, scale: 1,
+                                 rotation: 0, opacity: 1),
+                        Keyframe(time: 4, x: 0.5, y: 0.5, scale: 1,
+                                 rotation: 0, opacity: 1)]
+sliderClip.setTransformValue(.scale, 2.5, atLocal: 4)
+check("slider upserts keyframe at playhead (clip)",
+      sliderClip.keyframes.count == 2
+      && sliderClip.transformValue(.scale, atLocal: 4) == 2.5
+      && sliderClip.transformValue(.scale, atLocal: 0) == 1
+      && sliderClip.scale == 1.5)
+sliderClip.setTransformValue(.opacity, 0.4, atLocal: 2)
+check("slider mid keyframe keeps other components",
+      sliderClip.keyframes.count == 3
+      && sliderClip.transformValue(.opacity, atLocal: 2) == 0.4
+      && sliderClip.transformValue(.x, atLocal: 2) == 0.5)
+var sliderOverlay = Overlay(kind: .text, text: "Hi", start: 0, duration: 4)
+sliderOverlay.keyframes = [Keyframe(time: 0, x: 0.2, y: 0.8, scale: 1,
+                                    rotation: 0, opacity: 1),
+                           Keyframe(time: 4, x: 0.8, y: 0.2, scale: 1,
+                                    rotation: 0, opacity: 1)]
+sliderOverlay.setTransformValue(.rotation, 45, atLocal: 0)
+check("slider upserts keyframe at playhead (overlay)",
+      sliderOverlay.keyframes.count == 2
+      && sliderOverlay.transformValue(.rotation, atLocal: 0) == 45
+      && sliderOverlay.transformValue(.x, atLocal: 0) == 0.2)
+// Sanitize sorts keyframes and drops near-duplicates (keep later).
+var dupProject = CapProject()
+var dupClip = Clip(fileName: "d.mp4", name: "d", isImage: false,
+                   sourceDuration: 6)
+dupClip.keyframes = [Keyframe(time: 2, x: 0.5, y: 0.5, scale: 3,
+                              rotation: 0, opacity: 1),
+                     Keyframe(time: 0, x: 0.5, y: 0.5, scale: 1,
+                              rotation: 0, opacity: 1),
+                     Keyframe(time: 2.01, x: 0.5, y: 0.5, scale: 2,
+                              rotation: 0, opacity: 1)]
+dupProject.clips = [dupClip]; dupProject.sanitize()
+check("sanitize sorts + dedupes keyframes",
+      dupProject.clips[0].keyframes.count == 2
+      && dupProject.clips[0].keyframes[0].time == 0
+      && dupProject.clips[0].keyframes[1].scale == 2)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

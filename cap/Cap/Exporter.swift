@@ -219,10 +219,9 @@ final class CapExporter: ObservableObject {
         guard !project.clips.isEmpty else { status = "Add a clip first"; return }
         isExporting = true; progress = 0; cancelRequested = false
         savedToPhotos = false
-        if let old = exportedURL {
-            try? FileManager.default.removeItem(at: old)
-            exportedURL = nil
-        }
+        // Keep the previous export until the new one succeeds: a
+        // failed/cancelled re-export used to delete the only copy.
+        let previousExport = exportedURL
         status = "Rendering…"
         let size = project.ratio.size
         let scale = Double(resolution) / Double(min(size.w, size.h))
@@ -366,12 +365,24 @@ final class CapExporter: ObservableObject {
             session.outputURL = final
             session.outputFileType = .mp4
             session.audioMix = audioMix
-            await session.export()
+            // Poll instead of await session.export(): Cancel during
+            // the audio-mux phase did nothing (the flag was only
+            // checked before it) and the bar sat at 85% throughout.
+            session.exportAsynchronously(completionHandler: {})
+            while session.status == .waiting || session.status == .exporting {
+                if cancelRequested { session.cancelExport() }
+                progress = 0.85 + 0.15 * Double(session.progress)
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if cancelRequested { throw CancellationError() }
             guard session.status == .completed else {
                 throw session.error ?? NSError(domain: "Cap", code: 3,
                     userInfo: [NSLocalizedDescriptionKey: "Export failed"])
             }
             progress = 1
+            if let previousExport, previousExport != final {
+                try? FileManager.default.removeItem(at: previousExport)
+            }
             exportedURL = final
             status = "Exported — no watermark"
             pruneExports(in: exportsDir, keeping: final)

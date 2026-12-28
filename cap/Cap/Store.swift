@@ -605,43 +605,91 @@ final class CapStore: ObservableObject {
         }
     }
     // MARK: Keyframes
+    /// Playhead position inside the selected clip (main or PiP),
+    /// clamped to the clip, for keyframe-aware transform sliders.
+    private func selectedClipLocalTime() -> Double? {
+        guard let clip = selectedClip else { return nil }
+        if let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            return min(max(playhead - project.clipStart(idx), 0), clip.duration)
+        }
+        return min(max(playhead - clip.startTime, 0), clip.duration)
+    }
+    /// Slider read: the value actually on screen at the playhead
+    /// (keyframe-interpolated), not the ignored base value.
+    func clipTransformValue(_ field: TransformField) -> Double {
+        guard let clip = selectedClip,
+              let local = selectedClipLocalTime() else {
+            switch field {
+            case .x, .y: return 0.5
+            case .scale, .opacity: return 1
+            case .rotation: return 0
+            }
+        }
+        return clip.transformValue(field, atLocal: local)
+    }
+    func setClipTransformValue(_ field: TransformField, _ value: Double) {
+        guard let local = selectedClipLocalTime() else { return }
+        updateClip { $0.setTransformValue(field, value, atLocal: local) }
+    }
+    func overlayTransformValue(_ field: TransformField) -> Double {
+        guard let o = selectedOverlay else {
+            switch field {
+            case .x, .y: return 0.5
+            case .scale, .opacity: return 1
+            case .rotation: return 0
+            }
+        }
+        let local = min(max(playhead - o.start, 0), o.duration)
+        return o.transformValue(field, atLocal: local)
+    }
+    func setOverlayTransformValue(_ field: TransformField, _ value: Double) {
+        guard let o = selectedOverlay else { return }
+        let local = min(max(playhead - o.start, 0), o.duration)
+        updateOverlay { $0.setTransformValue(field, value, atLocal: local) }
+    }
     func addKeyframe() {
+        guard selectedClip != nil || selectedOverlay != nil else {
+            status = "Select a clip or overlay first"; return
+        }
         pushUndo()
         if let clip = selectedClip, let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
             let local = min(max(playhead - project.clipStart(idx), 0), clip.duration)
-            let cur = interpolateKeyframes(clip.keyframes, at: local,
-                fallback: (clip.posX, clip.posY, clip.scale, clip.rotation, clip.opacity))
-            project.clips[idx].keyframes.append(
-                Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
-                         rotation: cur.rotation, opacity: cur.opacity))
-            status = "Keyframe added — move playhead, add another, adjust values"
+            let cur = clip.transform(atLocal: local)
+            // Upsert, not append: re-adding at (nearly) the same
+            // playhead stacked coincident keyframes.
+            upsertKeyframe(&project.clips[idx].keyframes, at: local,
+                           x: cur.x, y: cur.y, scale: cur.scale,
+                           rotation: cur.rotation, opacity: cur.opacity)
+            status = "Keyframe added — move playhead, adjust values, add another"
         } else if let clip = selectedClip,
                   let idx = project.overlayClips.firstIndex(where: { $0.id == clip.id }) {
             let local = min(max(playhead - clip.startTime, 0), clip.duration)
-            let cur = interpolateKeyframes(clip.keyframes, at: local,
-                fallback: (clip.posX, clip.posY, clip.scale, clip.rotation, clip.opacity))
-            project.overlayClips[idx].keyframes.append(
-                Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
-                         rotation: cur.rotation, opacity: cur.opacity))
-            status = "Keyframe added — move playhead, add another, adjust values"
+            let cur = clip.transform(atLocal: local)
+            upsertKeyframe(&project.overlayClips[idx].keyframes, at: local,
+                           x: cur.x, y: cur.y, scale: cur.scale,
+                           rotation: cur.rotation, opacity: cur.opacity)
+            status = "Keyframe added — move playhead, adjust values, add another"
         } else if let o = selectedOverlay,
                   let idx = project.overlays.firstIndex(where: { $0.id == o.id }) {
             let local = min(max(playhead - o.start, 0), o.duration)
             // Interpolated, not base: adding a 2nd keyframe used to
             // snap the overlay back to its base transform.
             let cur = o.transform(atLocal: local)
-            project.overlays[idx].keyframes.append(
-                Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
-                         rotation: cur.rotation, opacity: cur.opacity))
+            upsertKeyframe(&project.overlays[idx].keyframes, at: local,
+                           x: cur.x, y: cur.y, scale: cur.scale,
+                           rotation: cur.rotation, opacity: cur.opacity)
             status = "Keyframe added"
-        } else {
-            status = "Select a clip or overlay first"
         }
         save()
     }
     func clearKeyframes() {
         guard selectedClipID != nil || selectedOverlayID != nil else {
             status = "Select a clip or overlay first"; return
+        }
+        let hasKeyframes = !(selectedClip?.keyframes.isEmpty ?? true)
+            || !(selectedOverlay?.keyframes.isEmpty ?? true)
+        guard hasKeyframes else {
+            status = "No keyframes to clear"; return
         }
         pushUndo()
         updateClip { $0.keyframes = [] }
