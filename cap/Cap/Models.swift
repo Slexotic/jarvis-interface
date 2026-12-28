@@ -453,6 +453,128 @@ func interpolateKeyframes(_ kfs: [Keyframe], at t: Double,
     return fallback
 }
 
+
+// MARK: - Preview direct manipulation (drag / pinch / rotate on canvas)
+
+/// Snap a normalized preview coordinate to the canvas center guide.
+func previewSnapCenter(_ v: Double, threshold: Double = 0.02) -> Double {
+    abs(v - 0.5) <= threshold ? 0.5 : v
+}
+/// Keep a dragged item reachable: partly off-canvas is allowed
+/// (CapCut-style), fully lost off-canvas is not.
+func clampedPreviewPosition(_ v: Double) -> Double {
+    min(max(v, -0.1), 1.1)
+}
+/// Snap rotation to right angles when close, normalize to -180...180.
+func snappedPreviewRotation(_ degrees: Double) -> Double {
+    var d = degrees.truncatingRemainder(dividingBy: 360)
+    if d > 180 { d -= 360 }
+    if d < -180 { d += 360 }
+    for target in [-180.0, -90, 0, 90, 180] where abs(d - target) <= 3 {
+        return target == 180 ? 180 : target
+    }
+    return d
+}
+/// Approximate normalized half-extents of an overlay for hit-testing
+/// and the selection box. fontSize is in 1080-wide canvas units, so
+/// y extents scale by the canvas aspect (w/h).
+func overlayHitHalfExtents(_ o: Overlay, scale: Double, aspect: Double)
+    -> (x: Double, y: Double) {
+    let s = max(0.05, scale)
+    switch o.kind {
+    case .sticker, .shape:
+        let half = max(0.04, o.fontSize * 0.9 * s / 1080)
+        return (half, max(0.03, half * aspect))
+    case .text, .caption:
+        let lines = Double(max(1, o.text.split(separator: "\n").count))
+        let longest = o.text.split(separator: "\n")
+            .map { $0.count }.max() ?? o.text.count
+        let halfW = min(0.48, max(0.09,
+            Double(max(1, longest)) * o.fontSize * 0.30 * s / 1080))
+        let halfH = max(0.03, o.fontSize * 0.62 * s * lines * aspect / 1080)
+        return (halfW, halfH)
+    }
+}
+/// PiP/main clip fills the canvas then scales about its center, so
+/// normalized half-extents are half the scale on each axis (floored
+/// so a tiny PiP is still tappable).
+func clipHitHalfExtents(scale: Double) -> (x: Double, y: Double) {
+    let half = max(0.06, 0.5 * max(0.05, scale))
+    return (half, half)
+}
+/// Insert or replace (within 40ms) a keyframe, keeping time order.
+/// Dragging a keyframed item must write a keyframe at the playhead:
+/// the renderer interpolates keyframes and ignores the base
+/// position/scale/rotation, so writing the base values alone made
+/// drags and position sliders appear to do nothing.
+func upsertKeyframe(_ kfs: inout [Keyframe], at t: Double,
+                    x: Double, y: Double, scale: Double,
+                    rotation: Double, opacity: Double) {
+    let kf = Keyframe(time: max(0, t), x: x, y: y, scale: scale,
+                      rotation: rotation, opacity: opacity)
+    if let i = kfs.firstIndex(where: { abs($0.time - t) <= 0.04 }) {
+        var replaced = kf
+        replaced.id = kfs[i].id
+        kfs[i] = replaced
+    } else {
+        kfs.append(kf)
+    }
+    kfs.sort { $0.time < $1.time }
+}
+
+extension Overlay {
+    /// Current transform at a local time (keyframe-interpolated).
+    func transform(atLocal t: Double)
+        -> (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double) {
+        interpolateKeyframes(keyframes, at: t,
+                             fallback: (x, y, scale, rotation, opacity))
+    }
+    mutating func setPreviewTransform(atLocal t: Double, x newX: Double,
+                                      y newY: Double, scale newScale: Double,
+                                      rotation newRotation: Double) {
+        if keyframes.isEmpty {
+            x = newX; y = newY; scale = newScale; rotation = newRotation
+        } else {
+            upsertKeyframe(&keyframes, at: t, x: newX, y: newY,
+                           scale: newScale, rotation: newRotation,
+                           opacity: transform(atLocal: t).opacity)
+        }
+    }
+}
+
+extension Clip {
+    func transform(atLocal t: Double)
+        -> (x: Double, y: Double, scale: Double, rotation: Double, opacity: Double) {
+        interpolateKeyframes(keyframes, at: t,
+                             fallback: (posX, posY, scale, rotation, opacity))
+    }
+    mutating func setPreviewTransform(atLocal t: Double, x newX: Double,
+                                      y newY: Double, scale newScale: Double,
+                                      rotation newRotation: Double) {
+        if keyframes.isEmpty {
+            posX = newX; posY = newY; scale = newScale; rotation = newRotation
+        } else {
+            upsertKeyframe(&keyframes, at: t, x: newX, y: newY,
+                           scale: newScale, rotation: newRotation,
+                           opacity: transform(atLocal: t).opacity)
+        }
+    }
+}
+
+/// Audio fades for a main clip: at least the transition overlap on
+/// each side, so overlapping transition audio crossfades instead of
+/// both clips summing at full volume (clipping + abrupt cut). A
+/// longer user fade wins.
+func transitionAudioFades(project: CapProject, index: Int)
+    -> (fadeIn: Double, fadeOut: Double) {
+    guard project.clips.indices.contains(index) else { return (0, 0) }
+    let clip = project.clips[index]
+    let overlapBefore = index > 0 ? project.overlap(after: index - 1) : 0
+    let overlapAfter = project.overlap(after: index)
+    return (max(clip.audioFadeIn, overlapBefore),
+            max(clip.audioFadeOut, overlapAfter))
+}
+
 /// Animation transform for in/out/combo at local time.
 /// dy is in "up is positive" units: the clip renderer adds it to a CI
 /// (bottom-left origin) translation and the overlay renderer subtracts

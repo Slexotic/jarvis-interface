@@ -15,7 +15,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Effects (video/body) — Cap: 24 effects incl blur/glow/shake/zoom punch/glitch/RGB/old film/light leak/strobe/mirror/kaleidoscope/fisheye/twirl/mosaic/posterize/invert/letterbox/chroma/sharpen/dreamy + retouch/relight/person cutout.
 - Mask (rect/ellipse/split, feather), chroma key, blend via opacity — Cap: mask+feather, chroma hue key, person segmentation cutout (Vision).
 - Canvas ratios 9:16/16:9/1:1/4:5/4:3, background blur/color — Cap: all.
-- Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable via sliders/keyframes.
+- Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable on the preview canvas (tap select, drag move with center guides, pinch scale, two-finger rotate, selection box; keyframed items get a keyframe at the playhead) plus sliders/keyframes. Transition audio crossfades over the overlap.
 - Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
 - Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
 - Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades — Cap: all; SFX synthesized in-app (pop/whoosh/riser/impact) instead of CapCut library.

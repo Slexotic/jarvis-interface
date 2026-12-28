@@ -627,9 +627,12 @@ final class CapStore: ObservableObject {
         } else if let o = selectedOverlay,
                   let idx = project.overlays.firstIndex(where: { $0.id == o.id }) {
             let local = min(max(playhead - o.start, 0), o.duration)
+            // Interpolated, not base: adding a 2nd keyframe used to
+            // snap the overlay back to its base transform.
+            let cur = o.transform(atLocal: local)
             project.overlays[idx].keyframes.append(
-                Keyframe(time: local, x: o.x, y: o.y, scale: o.scale,
-                         rotation: o.rotation, opacity: o.opacity))
+                Keyframe(time: local, x: cur.x, y: cur.y, scale: cur.scale,
+                         rotation: cur.rotation, opacity: cur.opacity))
             status = "Keyframe added"
         } else {
             status = "Select a clip or overlay first"

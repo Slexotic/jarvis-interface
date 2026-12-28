@@ -156,13 +156,179 @@ struct EditorView: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    // MARK: Preview
+    // MARK: Preview — tap selects overlay/PiP (tap empty = play/pause),
+    // drag moves it (center guides snap), pinch scales, two-finger
+    // rotate rotates. Keyframed items get a keyframe at the playhead.
+    @State private var previewDragOverlay: Overlay? = nil
+    @State private var previewDragClip: Clip? = nil
+    @State private var previewDragLocal = 0.0
+    @State private var previewDragMoved = false
+    @State private var previewPinchOrigin: (scale: Double, rotation: Double)? = nil
+    @State private var previewCurrentScale = 1.0
+    @State private var previewCurrentRotation = 0.0
+    @State private var previewGuideX = false
+    @State private var previewGuideY = false
+
+    private enum PreviewHit: Equatable { case overlay(UUID), clip(UUID) }
+    /// Topmost item under a normalized canvas point at the playhead:
+    /// overlays (last drawn on top), then PiP clips, then the selected
+    /// main clip (so a selected main clip can be reframed by drag).
+    private func previewHit(at point: CGPoint) -> PreviewHit? {
+        let size = store.project.ratio.size
+        let aspect = Double(size.w) / Double(size.h)
+        for o in store.project.overlays.reversed()
+        where store.playhead >= o.start && store.playhead < o.end {
+            let tr = o.transform(atLocal: store.playhead - o.start)
+            let half = overlayHitHalfExtents(o, scale: tr.scale, aspect: aspect)
+            if abs(Double(point.x) - tr.x) <= half.x,
+               abs(Double(point.y) - tr.y) <= half.y {
+                return .overlay(o.id)
+            }
+        }
+        for c in store.project.overlayClips.reversed()
+        where store.playhead >= c.startTime
+            && store.playhead < c.startTime + c.duration {
+            let tr = c.transform(atLocal: store.playhead - c.startTime)
+            let half = clipHitHalfExtents(scale: tr.scale)
+            if abs(Double(point.x) - tr.x) <= half.x,
+               abs(Double(point.y) - tr.y) <= half.y {
+                return .clip(c.id)
+            }
+        }
+        if let id = store.selectedClipID,
+           let idx = store.project.clips.firstIndex(where: { $0.id == id }),
+           store.playhead >= store.project.clipStart(idx),
+           store.playhead < store.project.clipStart(idx)
+               + store.project.clips[idx].duration {
+            return .clip(id)
+        }
+        return nil
+    }
+    private func previewSelect(_ hit: PreviewHit) {
+        switch hit {
+        case .overlay(let id):
+            store.selectedOverlayID = id; store.selectedClipID = nil
+        case .clip(let id):
+            store.selectedClipID = id; store.selectedOverlayID = nil
+        }
+        store.status = "Drag to move · pinch to scale · rotate with two fingers"
+    }
+    /// Snapshot the hit item for a drag/pinch/rotate gesture.
+    private func previewBegin(_ hit: PreviewHit) {
+        pause(); store.pushUndo()
+        previewDragMoved = false
+        switch hit {
+        case .overlay(let id):
+            previewDragOverlay = store.project.overlays.first { $0.id == id }
+            previewDragClip = nil
+            previewDragLocal = previewDragOverlay.map {
+                min(max(store.playhead - $0.start, 0), $0.duration) } ?? 0
+        case .clip(let id):
+            previewDragClip = store.project.overlayClips.first { $0.id == id }
+                ?? store.project.clips.first { $0.id == id }
+            previewDragOverlay = nil
+            if let idx = store.project.clips.firstIndex(where: { $0.id == id }) {
+                previewDragLocal = min(max(
+                    store.playhead - store.project.clipStart(idx), 0),
+                    store.project.clips[idx].duration)
+            } else {
+                previewDragLocal = previewDragClip.map {
+                    min(max(store.playhead - $0.startTime, 0), $0.duration)
+                } ?? 0
+            }
+        }
+    }
+    private func previewInitCurrent() {
+        let tr = previewDragOverlay?.transform(atLocal: previewDragLocal)
+            ?? previewDragClip?.transform(atLocal: previewDragLocal)
+        previewCurrentScale = tr?.scale ?? 1
+        previewCurrentRotation = tr?.rotation ?? 0
+    }
+    private func previewApply(x: Double, y: Double,
+                              scale: Double, rotation: Double) {
+        let nx = previewSnapCenter(clampedPreviewPosition(x))
+        let ny = previewSnapCenter(clampedPreviewPosition(y))
+        previewGuideX = nx == 0.5 && abs(x - 0.5) <= 0.02
+        previewGuideY = ny == 0.5 && abs(y - 0.5) <= 0.02
+        let ns = min(max(scale, 0.05), 5)
+        let nr = snappedPreviewRotation(rotation)
+        previewCurrentScale = ns
+        previewCurrentRotation = nr
+        if var o = previewDragOverlay {
+            o.setPreviewTransform(atLocal: previewDragLocal,
+                                  x: nx, y: ny, scale: ns, rotation: nr)
+            store.replaceOverlay(o)
+        } else if var c = previewDragClip {
+            c.setPreviewTransform(atLocal: previewDragLocal,
+                                  x: nx, y: ny, scale: ns, rotation: nr)
+            store.replaceClip(c)
+        }
+    }
+    private func previewEnd() {
+        previewDragOverlay = nil; previewDragClip = nil
+        previewPinchOrigin = nil
+        previewGuideX = false; previewGuideY = false
+        store.save()
+    }
+    /// Selection box + center guides for the selected item.
+    @ViewBuilder
+    private func previewSelection(canvasW: CGFloat, canvasH: CGFloat,
+                                  originX: CGFloat, originY: CGFloat) -> some View {
+        let size = store.project.ratio.size
+        let aspect = Double(size.w) / Double(size.h)
+        let box: (x: Double, y: Double, halfX: Double, halfY: Double,
+                  rotation: Double)? = {
+            if let o = store.selectedOverlay,
+               store.playhead >= o.start, store.playhead < o.end {
+                let tr = o.transform(atLocal: store.playhead - o.start)
+                let half = overlayHitHalfExtents(o, scale: tr.scale,
+                                                 aspect: aspect)
+                return (tr.x, tr.y, half.x, half.y, tr.rotation)
+            }
+            if let c = store.selectedClip {
+                let isOverlay = store.project.overlayClips
+                    .contains { $0.id == c.id }
+                let start = isOverlay ? c.startTime
+                    : store.project.clips.firstIndex { $0.id == c.id }
+                        .map { store.project.clipStart($0) } ?? 0
+                guard store.playhead >= start,
+                      store.playhead < start + c.duration else { return nil }
+                let tr = c.transform(atLocal: store.playhead - start)
+                let half = clipHitHalfExtents(scale: tr.scale)
+                return (tr.x, tr.y, half.x, half.y, tr.rotation)
+            }
+            return nil
+        }()
+        if let box {
+            RoundedRectangle(cornerRadius: 4)
+                .stroke(CapTheme.accent, lineWidth: 1.5)
+                .frame(width: CGFloat(box.halfX * 2) * canvasW,
+                       height: CGFloat(box.halfY * 2) * canvasH)
+                .rotationEffect(.degrees(box.rotation))
+                .position(x: originX + CGFloat(box.x) * canvasW,
+                          y: originY + CGFloat(box.y) * canvasH)
+                .allowsHitTesting(false)
+        }
+        if previewGuideX {
+            Rectangle().fill(CapTheme.accent).frame(width: 1, height: canvasH)
+                .position(x: originX + canvasW / 2, y: originY + canvasH / 2)
+                .allowsHitTesting(false)
+        }
+        if previewGuideY {
+            Rectangle().fill(CapTheme.accent).frame(width: canvasW, height: 1)
+                .position(x: originX + canvasW / 2, y: originY + canvasH / 2)
+                .allowsHitTesting(false)
+        }
+    }
+
     private var preview: some View {
         GeometryReader { geo in
             let size = store.project.ratio.size
             let aspect = CGFloat(size.w) / CGFloat(size.h)
             let w = min(geo.size.width, geo.size.height * aspect)
             let h = w / aspect
+            let originX = (geo.size.width - w) / 2
+            let originY = (geo.size.height - h) / 2
             ZStack {
                 Color.black
                 if let previewImage {
@@ -170,6 +336,8 @@ struct EditorView: View {
                         .resizable().scaledToFit()
                         .frame(width: w, height: h)
                 }
+                previewSelection(canvasW: w, canvasH: h,
+                                 originX: originX, originY: originY)
                 if store.project.clips.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "plus.circle.fill")
@@ -185,7 +353,121 @@ struct EditorView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
-            .onTapGesture { if !store.project.clips.isEmpty { togglePlay() } }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard previewPinchOrigin == nil,
+                              hypot(value.translation.width,
+                                    value.translation.height) > 6
+                        else { return }
+                        if previewDragOverlay == nil && previewDragClip == nil {
+                            let start = CGPoint(
+                                x: (value.startLocation.x - originX) / w,
+                                y: (value.startLocation.y - originY) / h)
+                            guard start.x >= 0, start.x <= 1,
+                                  start.y >= 0, start.y <= 1,
+                                  let hit = previewHit(at: start)
+                            else { return }
+                            previewSelect(hit)
+                            previewBegin(hit)
+                        }
+                        previewDragMoved = true
+                        let dx = Double(value.translation.width / w)
+                        let dy = Double(value.translation.height / h)
+                        if let o = previewDragOverlay {
+                            let tr = o.transform(atLocal: previewDragLocal)
+                            previewApply(x: tr.x + dx, y: tr.y + dy,
+                                         scale: tr.scale, rotation: tr.rotation)
+                        } else if let c = previewDragClip {
+                            let tr = c.transform(atLocal: previewDragLocal)
+                            previewApply(x: tr.x + dx, y: tr.y + dy,
+                                         scale: tr.scale, rotation: tr.rotation)
+                        }
+                    }
+                    .onEnded { value in
+                        if previewDragMoved {
+                            previewEnd()
+                        } else if hypot(value.translation.width,
+                                        value.translation.height) <= 6,
+                                  !store.project.clips.isEmpty {
+                            let point = CGPoint(
+                                x: (value.location.x - originX) / w,
+                                y: (value.location.y - originY) / h)
+                            if point.x >= 0, point.x <= 1,
+                               point.y >= 0, point.y <= 1,
+                               let hit = previewHit(at: point) {
+                                let already = (store.selectedOverlayID != nil
+                                    && hit == .overlay(store.selectedOverlayID!))
+                                    || (store.selectedClipID != nil
+                                        && hit == .clip(store.selectedClipID!))
+                                if already {
+                                    activeTool = store.selectedOverlay != nil
+                                        ? .text : .edit
+                                } else {
+                                    previewSelect(hit)
+                                }
+                            } else {
+                                togglePlay()
+                            }
+                        }
+                        previewDragMoved = false
+                    }
+            , including: store.project.clips.isEmpty ? .none : .all)
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        if previewPinchOrigin == nil {
+                            guard let hit = store.selectedOverlayID
+                                    .map(PreviewHit.overlay)
+                                    ?? store.selectedClipID.map(PreviewHit.clip)
+                            else { return }
+                            previewBegin(hit); previewInitCurrent()
+                            let tr = previewDragOverlay?.transform(
+                                atLocal: previewDragLocal)
+                                ?? previewDragClip?.transform(
+                                    atLocal: previewDragLocal)
+                            previewPinchOrigin = (tr?.scale ?? 1,
+                                                  tr?.rotation ?? 0)
+                        }
+                        guard let origin = previewPinchOrigin else { return }
+                        let tr = previewDragOverlay?.transform(
+                            atLocal: previewDragLocal)
+                            ?? previewDragClip?.transform(
+                                atLocal: previewDragLocal)
+                        previewApply(x: tr?.x ?? 0.5, y: tr?.y ?? 0.5,
+                                     scale: origin.scale * Double(value),
+                                     rotation: previewCurrentRotation)
+                    }
+                    .onEnded { _ in previewEnd() }
+            , including: store.project.clips.isEmpty ? .none : .all)
+            .simultaneousGesture(
+                RotationGesture()
+                    .onChanged { angle in
+                        if previewPinchOrigin == nil {
+                            guard let hit = store.selectedOverlayID
+                                    .map(PreviewHit.overlay)
+                                    ?? store.selectedClipID.map(PreviewHit.clip)
+                            else { return }
+                            previewBegin(hit); previewInitCurrent()
+                            let tr = previewDragOverlay?.transform(
+                                atLocal: previewDragLocal)
+                                ?? previewDragClip?.transform(
+                                    atLocal: previewDragLocal)
+                            previewPinchOrigin = (tr?.scale ?? 1,
+                                                  tr?.rotation ?? 0)
+                        }
+                        guard let origin = previewPinchOrigin else { return }
+                        let tr = previewDragOverlay?.transform(
+                            atLocal: previewDragLocal)
+                            ?? previewDragClip?.transform(
+                                atLocal: previewDragLocal)
+                        previewApply(x: tr?.x ?? 0.5, y: tr?.y ?? 0.5,
+                                     scale: previewCurrentScale,
+                                     rotation: origin.rotation
+                                         + angle.degrees)
+                    }
+                    .onEnded { _ in previewEnd() }
+            , including: store.project.clips.isEmpty ? .none : .all)
         }
         .frame(height: 300)
     }

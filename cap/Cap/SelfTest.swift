@@ -119,6 +119,23 @@ enum SelfTest {
         var at = AudioTrack(fileName: "m.mp3", name: "m", sourceDuration: 20)
         at.trimStart = 5; at.trimEnd = 15; at.speed = 2
         check("audio trim duration", abs(at.duration - 5) < 0.001)
+        // Preview drag on a keyframed overlay writes a keyframe at
+        // the playhead (base values are ignored by the renderer).
+        var dragO = Overlay(kind: .text, text: "Hi", start: 0, duration: 4)
+        dragO.keyframes = [Keyframe(time: 0, x: 0.2, y: 0.2, scale: 1,
+                                    rotation: 0, opacity: 1),
+                           Keyframe(time: 4, x: 0.8, y: 0.8, scale: 1,
+                                    rotation: 0, opacity: 1)]
+        dragO.setPreviewTransform(atLocal: 2, x: 0.5, y: 0.5, scale: 2,
+                                  rotation: 90)
+        check("preview drag keyframe upsert",
+              dragO.keyframes.count == 3
+              && dragO.transform(atLocal: 2).scale == 2
+              && previewSnapCenter(0.51) == 0.5
+              && snappedPreviewRotation(88) == 90)
+        check("transition audio crossfade",
+              transitionAudioFades(project: overlapProject, index: 0).fadeOut == 1
+              && transitionAudioFades(project: overlapProject, index: 1).fadeIn == 1)
 
         // Pixel-level render checks. The old gate only checked a frame
         // was non-nil, which passed while screen-scale bitmaps put

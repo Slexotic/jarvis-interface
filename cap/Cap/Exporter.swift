@@ -23,6 +23,13 @@ final class CapExporter: ObservableObject {
         var fadeOut: Double
         var start: Double   // project seconds
         var end: Double     // project seconds
+        // Ramp endpoints as fractions of volume, for a fade that
+        // spans several speed-curve segments (each segment ramps
+        // only its slice instead of restarting from silence).
+        var fadeInFrom = 0.0
+        var fadeInTo = 1.0
+        var fadeOutFrom = 1.0
+        var fadeOutTo = 0.0
     }
     struct AudioBuild {
         var composition: AVMutableComposition
@@ -42,7 +49,9 @@ final class CapExporter: ObservableObject {
 
         func addSource(fileName: String, trimStart: Double, sourceSpan: Double,
                        start: Double, speed: Double, volume: Double,
-                       fadeIn: Double, fadeOut: Double) {
+                       fadeIn: Double, fadeOut: Double,
+                       fadeInFrom: Double = 0, fadeInTo: Double = 1,
+                       fadeOutFrom: Double = 1, fadeOutTo: Double = 0) {
             guard volume > 0, sourceSpan > 0.05, start < project.duration else { return }
             let asset = AVURLAsset(url: mediaURL(fileName))
             guard let source = asset.tracks(withMediaType: .audio).first else { return }
@@ -79,18 +88,25 @@ final class CapExporter: ObservableObject {
             segments.append(AudioSegment(
                 volume: min(max(volume, 0), 1.5),
                 fadeIn: max(0, fadeIn), fadeOut: max(0, fadeOut),
-                start: max(0, start), end: max(0, start) + outDuration))
+                start: max(0, start), end: max(0, start) + outDuration,
+                fadeInFrom: min(max(fadeInFrom, 0), 1),
+                fadeInTo: min(max(fadeInTo, 0), 1),
+                fadeOutFrom: min(max(fadeOutFrom, 0), 1),
+                fadeOutTo: min(max(fadeOutTo, 0), 1)))
         }
 
         // Speed-curve clips: slice audio into segments that follow the
         // curve mapping, so sound stays in sync with the picture
         // instead of drifting at constant speed.
-        func addClipAudio(_ clip: Clip, start: Double) {
+        func addClipAudio(_ clip: Clip, start: Double,
+                          fadeIn: Double? = nil, fadeOut: Double? = nil) {
+            let totalFadeIn = fadeIn ?? clip.audioFadeIn
+            let totalFadeOut = fadeOut ?? clip.audioFadeOut
             guard clip.speedCurve != .normal else {
                 addSource(fileName: clip.fileName, trimStart: clip.trimStart,
                           sourceSpan: clip.sourceSpan, start: start,
                           speed: clip.speed, volume: clip.volume,
-                          fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut)
+                          fadeIn: totalFadeIn, fadeOut: totalFadeOut)
                 return
             }
             let steps = 24
@@ -103,16 +119,40 @@ final class CapExporter: ObservableObject {
                     - clip.speedCurve.map(p0)) * clip.sourceSpan
                 let outSpan = clip.duration / Double(steps)
                 guard srcSpan > 0.02, outSpan > 0 else { continue }
+                // Slice a fade longer than one segment across the
+                // segments it spans; capping it to the first/last
+                // segment truncated transition crossfades.
+                let segStart = p0 * clip.duration
+                let segEnd = segStart + outSpan
+                var segFadeIn = 0.0, segFadeInFrom = 0.0, segFadeInTo = 1.0
+                if totalFadeIn > 0, segStart < totalFadeIn {
+                    segFadeIn = min(outSpan, totalFadeIn - segStart)
+                    segFadeInFrom = segStart / totalFadeIn
+                    segFadeInTo = min(1, segEnd / totalFadeIn)
+                }
+                var segFadeOut = 0.0, segFadeOutFrom = 1.0, segFadeOutTo = 0.0
+                let fadeOutStart = clip.duration - totalFadeOut
+                if totalFadeOut > 0, segEnd > fadeOutStart {
+                    segFadeOut = min(outSpan, segEnd - fadeOutStart)
+                    segFadeOutFrom = min(1, max(0, (clip.duration
+                        - max(segStart, fadeOutStart)) / totalFadeOut))
+                    segFadeOutTo = max(0, (clip.duration - segEnd)
+                                       / totalFadeOut)
+                }
                 addSource(fileName: clip.fileName, trimStart: srcStart,
-                          sourceSpan: srcSpan, start: start + p0 * clip.duration,
+                          sourceSpan: srcSpan, start: start + segStart,
                           speed: srcSpan / outSpan, volume: clip.volume,
-                          fadeIn: step == 0 ? clip.audioFadeIn : 0,
-                          fadeOut: step == steps - 1 ? clip.audioFadeOut : 0)
+                          fadeIn: segFadeIn, fadeOut: segFadeOut,
+                          fadeInFrom: segFadeInFrom, fadeInTo: segFadeInTo,
+                          fadeOutFrom: segFadeOutFrom,
+                          fadeOutTo: segFadeOutTo)
             }
         }
         for (i, clip) in project.clips.enumerated() {
             guard !clip.isImage, !clip.muted, !clip.reverse, !clip.freeze else { continue }
-            addClipAudio(clip, start: project.clipStart(i))
+            let fades = transitionAudioFades(project: project, index: i)
+            addClipAudio(clip, start: project.clipStart(i),
+                         fadeIn: fades.fadeIn, fadeOut: fades.fadeOut)
         }
         for clip in project.overlayClips {
             guard !clip.isImage, !clip.muted, !clip.reverse, !clip.freeze else { continue }
@@ -147,9 +187,11 @@ final class CapExporter: ObservableObject {
             let fadeIn = min(seg.fadeIn, length)
             let fadeOut = min(seg.fadeOut, length - fadeIn)
             if fadeIn > 0 {
-                p.setVolume(0, at: CMTime(seconds: seg.start, preferredTimescale: 600))
+                p.setVolume(Float(seg.volume * seg.fadeInFrom),
+                            at: CMTime(seconds: seg.start, preferredTimescale: 600))
                 p.setVolumeRamp(
-                    fromStartVolume: 0, toEndVolume: Float(seg.volume),
+                    fromStartVolume: Float(seg.volume * seg.fadeInFrom),
+                    toEndVolume: Float(seg.volume * seg.fadeInTo),
                     timeRange: CMTimeRange(
                         start: CMTime(seconds: seg.start, preferredTimescale: 600),
                         duration: CMTime(seconds: fadeIn, preferredTimescale: 600)))
@@ -159,7 +201,8 @@ final class CapExporter: ObservableObject {
             }
             if fadeOut > 0 {
                 p.setVolumeRamp(
-                    fromStartVolume: Float(seg.volume), toEndVolume: 0,
+                    fromStartVolume: Float(seg.volume * seg.fadeOutFrom),
+                    toEndVolume: Float(seg.volume * seg.fadeOutTo),
                     timeRange: CMTimeRange(
                         start: CMTime(seconds: seg.end - fadeOut, preferredTimescale: 600),
                         duration: CMTime(seconds: fadeOut, preferredTimescale: 600)))

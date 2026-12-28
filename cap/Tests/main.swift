@@ -287,5 +287,51 @@ var animProject = CapProject(); animProject.clips = [animClip]
 animProject.sanitize()
 check("animationDuration sanitized",
       animProject.clips[0].animationDuration == 2)
+
+// Preview direct manipulation + transition audio crossfade (cycle 12).
+check("preview center snap + clamp",
+      previewSnapCenter(0.51) == 0.5 && previewSnapCenter(0.6) == 0.6
+      && clampedPreviewPosition(-0.5) == -0.1
+      && clampedPreviewPosition(1.5) == 1.1)
+check("preview rotation snap/normalize",
+      snappedPreviewRotation(88) == 90 && snappedPreviewRotation(370) == 10
+      && snappedPreviewRotation(-182) == 180
+      && snappedPreviewRotation(45) == 45)
+var dragOverlay = Overlay(kind: .text, text: "Hello", start: 0, duration: 4)
+dragOverlay.setPreviewTransform(atLocal: 1, x: 0.2, y: 0.8, scale: 2, rotation: 30)
+check("preview drag writes base without keyframes",
+      dragOverlay.x == 0.2 && dragOverlay.scale == 2
+      && dragOverlay.keyframes.isEmpty)
+dragOverlay.keyframes = [Keyframe(time: 0, x: 0.2, y: 0.8, scale: 2,
+                                  rotation: 30, opacity: 0.5),
+                         Keyframe(time: 4, x: 0.8, y: 0.2, scale: 1,
+                                  rotation: 0, opacity: 1)]
+dragOverlay.setPreviewTransform(atLocal: 2, x: 0.5, y: 0.5, scale: 3, rotation: 90)
+check("preview drag upserts keyframe at playhead",
+      dragOverlay.keyframes.count == 3
+      && dragOverlay.transform(atLocal: 2).x == 0.5
+      && dragOverlay.transform(atLocal: 2).scale == 3
+      && dragOverlay.transform(atLocal: 2).opacity == 0.75)
+dragOverlay.setPreviewTransform(atLocal: 2.02, x: 0.6, y: 0.5, scale: 3, rotation: 90)
+check("preview drag replaces nearby keyframe",
+      dragOverlay.keyframes.count == 3
+      && abs(dragOverlay.transform(atLocal: 2).x - 0.6) < 0.01)
+let textHalf = overlayHitHalfExtents(dragOverlay, scale: 1, aspect: 9.0 / 16)
+check("overlay hit extents sane",
+      textHalf.x > 0.05 && textHalf.x <= 0.48 && textHalf.y > 0.02)
+check("clip hit extents floor",
+      clipHitHalfExtents(scale: 0.1).x == 0.06
+      && clipHitHalfExtents(scale: 1).x == 0.5)
+var xfade = CapProject()
+var xf1 = Clip(fileName: "a.mp4", name: "a", isImage: false, sourceDuration: 4)
+xf1.transition = .fade; xf1.transitionDuration = 1
+var xf2 = Clip(fileName: "b.mp4", name: "b", isImage: false, sourceDuration: 4)
+xf2.audioFadeIn = 2
+xfade.clips = [xf1, xf2]
+check("transition audio crossfade fades",
+      transitionAudioFades(project: xfade, index: 0).fadeOut == 1
+      && transitionAudioFades(project: xfade, index: 0).fadeIn == 0
+      && transitionAudioFades(project: xfade, index: 1).fadeIn == 2
+      && transitionAudioFades(project: xfade, index: 9).fadeIn == 0)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")
