@@ -220,21 +220,28 @@ final class CapStore: ObservableObject {
     /// Rename the open project (home ellipsis menu). Blank names
     /// are rejected instead of saving an unnamed row.
     func renameCurrent(_ rawName: String) {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { status = "Name can't be empty"; return }
+        guard let name = normalizedProjectName(rawName) else {
+            status = "Name can't be empty"; return
+        }
         guard name != project.name else { return }
         pushUndo()
         project.name = name
         save(); refreshSaved(); status = "Renamed to \(name)"
     }
     func renameSaved(_ info: SavedProjectInfo, to rawName: String) {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { status = "Name can't be empty"; return }
+        guard let name = normalizedProjectName(rawName) else {
+            status = "Name can't be empty"; return
+        }
         let url = docs.appendingPathComponent(info.fileName)
         guard let data = try? Data(contentsOf: url),
               var p = try? JSONDecoder().decode(CapProject.self, from: data)
         else { status = "Could not rename \(info.name)"; return }
         p.sanitize()
+        // Same name: rewriting the file only bumped its modified
+        // date and reordered the home list for a no-op rename.
+        guard name != p.name else {
+            status = "Already named \(name)"; return
+        }
         p.name = name
         do {
             try JSONEncoder().encode(p).write(to: url, options: .atomic)
@@ -251,12 +258,33 @@ final class CapStore: ObservableObject {
         else { status = "Could not duplicate \(info.name)"; return }
         p.sanitize()
         p.id = UUID()
-        p.name += " copy"
+        p.name = duplicatedProjectName(p.name)
         do {
             let encoded = try JSONEncoder().encode(p)
             try encoded.write(to: savedURL(for: p), options: .atomic)
             refreshSaved()
             status = "Duplicated \(info.name)"
+        } catch {
+            status = "Duplicate failed: \(error.localizedDescription)"
+        }
+    }
+    /// Duplicate the open project from the home row. This used to
+    /// saveNamed() first, which resurrected a saved file the user
+    /// had deliberately deleted (and cleared that protection) as a
+    /// side effect of making a copy.
+    func duplicateCurrent() {
+        guard project.hasContent else {
+            status = "Nothing to duplicate yet"; return
+        }
+        var p = project
+        p.sanitize()
+        p.id = UUID()
+        p.name = duplicatedProjectName(p.name)
+        do {
+            try JSONEncoder().encode(p)
+                .write(to: savedURL(for: p), options: .atomic)
+            refreshSaved()
+            status = "Duplicated \(project.name)"
         } catch {
             status = "Duplicate failed: \(error.localizedDescription)"
         }

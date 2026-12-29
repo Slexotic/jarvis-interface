@@ -595,10 +595,11 @@ final class CapRenderer {
             }
         }
         guard let maskCG = maskUI.cgImage else { return img }
+        // CIImage(cgImage:) renders upright; no flip (the mask
+        // shapes are vertically symmetric, so the old flip was
+        // invisible here, but it mirrored overlays — see
+        // overlayImage).
         var mask = CIImage(cgImage: maskCG)
-        // UIKit origin is top-left; flip to CI bottom-left.
-        mask = mask.transformed(by: CGAffineTransform(scaleX: 1, y: -1)
-            .translatedBy(x: 0, y: -canvas.height))
         if feather > 0 {
             // Clamp first: the white shape touches frame edges for
             // split/rect, and blur against outside-black faded the
@@ -871,9 +872,39 @@ final class CapRenderer {
         guard centerX + radius >= 0, centerX - radius <= 1,
               centerY + radius >= 0, centerY - radius <= 1
         else { return nil }
-        let renderer = Self.pixelRenderer(size: size)
+        // Sticker/shape content has known bounds: rasterize only
+        // its rotated AABB instead of a full-canvas bitmap.
+        // Text keeps the full canvas (wrap/shrink-to-fit layout
+        // is computed against it). Emoji can be wide (ZWJ
+        // sequences), so its half-width is generous.
+        var crop = CGRect(origin: .zero, size: size)
+        if o.kind == .sticker || o.kind == .shape {
+            let pad = 4 * Double(unit) + 2
+            let half: (w: Double, h: Double)
+            if o.kind == .shape {
+                half = (o.fontSize * 1.1 * Double(unit) + pad,
+                        o.fontSize * 1.1 * Double(unit) + pad)
+            } else if o.symbol.hasPrefix("emoji:") {
+                half = (o.fontSize * 2.6 * Double(unit) + pad,
+                        o.fontSize * 1.0 * Double(unit) + pad)
+            } else {
+                half = (o.fontSize * 0.9 * Double(unit) + pad,
+                        o.fontSize * 0.9 * Double(unit) + pad)
+            }
+            guard let r = overlayCropRect(
+                centerX: centerX * Double(size.width),
+                centerY: centerY * Double(size.height),
+                halfW: half.w, halfH: half.h,
+                rotationDegrees: rotation, scale: scaleFactor,
+                canvasW: Double(size.width),
+                canvasH: Double(size.height))
+            else { return nil }
+            crop = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+        }
+        let renderer = Self.pixelRenderer(size: crop.size)
         let ui = renderer.image { ctx in
             let cg = ctx.cgContext
+            cg.translateBy(x: -crop.minX, y: -crop.minY)
             let center = CGPoint(x: (kf.x + dx) * size.width,
                                  y: (kf.y - dy) * size.height)
             cg.translateBy(x: center.x, y: center.y)
@@ -1045,10 +1076,17 @@ final class CapRenderer {
             }
         }
         guard let cg = ui.cgImage else { return nil }
-        // Flip UIKit top-left to CI bottom-left.
+        // CIImage(cgImage:) already renders upright (top row up);
+        // the old vertical flip mirrored every overlay's y
+        // (captions at y=0.82 rendered at the top) and turned
+        // text glyphs upside down — center-symmetric pixel
+        // checks never caught it. Place the (possibly cropped)
+        // bitmap at its canvas position: UIKit crop.minY from
+        // the top is canvas.height - crop.maxY from the bottom.
         return CIImage(cgImage: cg)
-            .transformed(by: CGAffineTransform(scaleX: 1, y: -1)
-                .translatedBy(x: 0, y: -canvas.height))
+            .transformed(by: CGAffineTransform(
+                translationX: crop.minX,
+                y: canvas.height - crop.maxY))
     }
 
     static func font(name: String, size: CGFloat) -> UIFont {

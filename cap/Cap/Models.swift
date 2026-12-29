@@ -71,6 +71,32 @@ func aspectFitSize(sourceW: Double, sourceH: Double,
     return (sourceW * scale, sourceH * scale)
 }
 
+/// Pixel rect (UIKit top-left origin, integral, clamped to the
+/// canvas) that contains a rotated/scaled overlay whose unrotated
+/// half-extents are halfW/halfH around (centerX, centerY) in
+/// canvas pixels. Sticker/shape overlays rasterized into a
+/// full-canvas bitmap each frame (~33MB at 4K, retained in the
+/// lazy CI graph); cropping to this AABB keeps the same pixels
+/// for a fraction of the memory. Nil when nothing is on canvas.
+func overlayCropRect(centerX: Double, centerY: Double,
+                     halfW: Double, halfH: Double,
+                     rotationDegrees: Double, scale: Double,
+                     canvasW: Double, canvasH: Double)
+    -> (x: Double, y: Double, w: Double, h: Double)? {
+    guard canvasW > 0, canvasH > 0, halfW > 0, halfH > 0,
+          scale > 0 else { return nil }
+    let rad = abs(rotationDegrees) * .pi / 180
+    let c = abs(cos(rad)), s = abs(sin(rad))
+    let aabbHalfW = (halfW * c + halfH * s) * scale
+    let aabbHalfH = (halfW * s + halfH * c) * scale
+    let x0 = max(0, (centerX - aabbHalfW).rounded(.down))
+    let y0 = max(0, (centerY - aabbHalfH).rounded(.down))
+    let x1 = min(canvasW, (centerX + aabbHalfW).rounded(.up))
+    let y1 = min(canvasH, (centerY + aabbHalfH).rounded(.up))
+    guard x1 > x0, y1 > y0 else { return nil }
+    return (x0, y0, x1 - x0, y1 - y0)
+}
+
 /// Home project search: blank query matches everything, otherwise
 /// a case/diacritic-insensitive substring of the project name.
 func projectNameMatches(_ name: String, query: String) -> Bool {
@@ -78,6 +104,31 @@ func projectNameMatches(_ name: String, query: String) -> Bool {
     guard !q.isEmpty else { return true }
     return name.range(of: q, options: [.caseInsensitive,
                                         .diacriticInsensitive]) != nil
+}
+
+/// Project names come from rename fields and saved files: a pasted
+/// multi-line mega-string broke the home row and status line, and
+/// duplicate-of-duplicate grew the name without bound. Collapse
+/// whitespace, cap the length, nil when nothing is left.
+func normalizedProjectName(_ raw: String) -> String? {
+    let collapsed = raw
+        .components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+    guard !collapsed.isEmpty else { return nil }
+    let capped = String(collapsed.prefix(80))
+        .trimmingCharacters(in: .whitespaces)
+    return capped.isEmpty ? nil : capped
+}
+
+/// "X copy", truncating X so the suffix always survives the cap.
+func duplicatedProjectName(_ raw: String) -> String {
+    let base = normalizedProjectName(raw) ?? "Untitled Edit"
+    let suffix = " copy"
+    guard base.count + suffix.count > 80 else { return base + suffix }
+    let trimmed = String(base.prefix(80 - suffix.count))
+        .trimmingCharacters(in: .whitespaces)
+    return trimmed + suffix
 }
 
 /// Which editor tool styles an overlay kind. Preview tap-to-open
@@ -1341,6 +1392,7 @@ extension CapProject {
     /// Clamp values that would break playback/export if a save was
     /// hand-edited or written by a buggy build.
     mutating func sanitize() {
+        name = normalizedProjectName(name) ?? "Untitled Edit"
         fps = min(max(fps, 1), 120)
         backgroundHex = normalizedHexColor(backgroundHex) ?? "#000000"
         func clean(_ clip: inout Clip) {

@@ -34,6 +34,7 @@ struct RootView: View {
     // Rename target: nil = closed, "" fileName = current project.
     @State private var renameFileName: String? = nil
     @State private var renameText = ""
+    @State private var pendingDelete: SavedProjectInfo? = nil
 
     var body: some View {
         Group {
@@ -110,6 +111,26 @@ struct RootView: View {
                 }
                 renameFileName = nil
             }
+            .disabled(normalizedProjectName(renameText) == nil)
+        }
+        // Home delete was one tap with no undo; the Project sheet
+        // already confirmed, home now matches it.
+        .confirmationDialog(
+            "Delete saved project?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let info = pendingDelete {
+                Button("Delete \(info.name)", role: .destructive) {
+                    store.deleteSaved(info)
+                    pendingDelete = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("This deletes the saved edit file. It can't be undone.")
         }
     }
 
@@ -343,12 +364,7 @@ struct RootView: View {
                             Label("Rename", systemImage: "pencil")
                         }
                         Button {
-                            if store.saveNamed(),
-                               let info = store.savedProjects.first(where: {
-                                   $0.fileName == "saved-\(store.project.id.uuidString).json"
-                               }) {
-                                store.duplicateSaved(info)
-                            }
+                            store.duplicateCurrent()
                         } label: {
                             Label("Duplicate", systemImage: "plus.square.on.square")
                         }
@@ -373,7 +389,7 @@ struct RootView: View {
                             Label("Duplicate", systemImage: "plus.square.on.square")
                         }
                         Button(role: .destructive) {
-                            store.deleteSaved(info)
+                            pendingDelete = info
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }

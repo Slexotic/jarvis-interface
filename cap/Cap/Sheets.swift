@@ -2246,12 +2246,37 @@ struct ProjectSheet: View {
             // re-rendered the preview) on every character.
             TextField("Project name", text: $nameText)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { store.renameCurrent(nameText) }
+                .onSubmit {
+                    store.renameCurrent(nameText)
+                    // Show what actually stuck (blank rejected,
+                    // whitespace collapsed, length capped).
+                    nameText = store.project.name
+                }
             HStack(spacing: 10) {
-                Button("Save project") { store.saveNamed() }
+                Button("Save project") {
+                    // A typed-but-unsubmitted name was silently
+                    // dropped: Save wrote the old name.
+                    guard normalizedProjectName(nameText) != nil else {
+                        store.status = "Name can't be empty"
+                        nameText = store.project.name
+                        return
+                    }
+                    store.renameCurrent(nameText)
+                    nameText = store.project.name
+                    store.saveNamed()
+                }
                     .buttonStyle(.borderedProminent)
                     .tint(CapTheme.accent).foregroundColor(.black)
-                Button("New project") { store.newProject() }
+                Button("New project") {
+                    // Commit a typed name to the outgoing project
+                    // before it is archived under the old one.
+                    if normalizedProjectName(nameText) != nil {
+                        store.renameCurrent(nameText)
+                    }
+                    if store.newProject() {
+                        nameText = store.project.name
+                    }
+                }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
             }
             // The open project is not a "saved" row: tapping it said

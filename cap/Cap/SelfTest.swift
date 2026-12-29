@@ -280,6 +280,43 @@ enum SelfTest {
             mediaURL: mediaURL)
         check("sticker overlay renders \(yellowPixels(stickerFrame))",
               yellowPixels(stickerFrame) >= 3)
+        // Overlay placement is NOT vertically mirrored: a shape
+        // at y=0.82 (caption position) renders near the bottom,
+        // not the top, and a triangle's apex points up. The old
+        // bitmap flip passed every center-symmetric check while
+        // mirroring y and turning text upside down. Also covers
+        // AABB-cropped rasterization off-center (x=0.25).
+        var placedProject = CapProject()
+        placedProject.backgroundBlur = false
+        var placedShape = Overlay(kind: .shape, symbol: "ellipse",
+                                  start: 0, duration: 2)
+        placedShape.x = 0.25; placedShape.y = 0.82
+        placedShape.colorHex = "#FF0000"; placedShape.fontSize = 200
+        placedProject.overlays = [placedShape]
+        let placedFrame = CapRenderer.shared.frame(
+            project: placedProject, at: 0.5, scale: 0.25,
+            mediaURL: mediaURL)
+        let placedPx = pixel(placedFrame, 0.25, 0.82)
+        let mirroredPx = pixel(placedFrame, 0.25, 0.18)
+        check("overlay y not mirrored (bottom r=\(placedPx?.r ?? -1))",
+              (placedPx?.r ?? 0) > 0.7 && (placedPx?.g ?? 1) < 0.3
+              && (mirroredPx?.r ?? 1) < 0.3)
+        var triProject = CapProject()
+        triProject.backgroundBlur = false
+        var triShape = Overlay(kind: .shape, symbol: "triangle",
+                               start: 0, duration: 2)
+        triShape.colorHex = "#FF0000"; triShape.fontSize = 400
+        triProject.overlays = [triShape]
+        let triFrame = CapRenderer.shared.frame(
+            project: triProject, at: 0.5, scale: 0.25,
+            mediaURL: mediaURL)
+        // Right of center: inside the wide base (below center),
+        // outside the narrow apex half (above center).
+        let triBasePx = pixel(triFrame, 0.68, 0.60)
+        let triApexPx = pixel(triFrame, 0.68, 0.40)
+        check("triangle apex points up",
+              (triBasePx?.r ?? 0) > 0.7 && (triBasePx?.g ?? 1) < 0.3
+              && (triApexPx?.r ?? 1) < 0.3)
         // Solid red image clip: invert at intensity 0 is identity,
         // at 1 it inverts; chroma key removes green to background.
         if solidPNG("selftest-red.png", .red),

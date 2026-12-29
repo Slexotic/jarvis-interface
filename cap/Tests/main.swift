@@ -828,5 +828,53 @@ check("playhead-writing tools pause playback",
 check("live-preview tools keep playing",
       ["Overlay", "Effects", "Filters", "Adjust", "Canvas", "Bogus"]
         .allSatisfy { !capToolPausesPlayback($0) })
+// Project names: rename fields / saved files cannot inject a
+// multi-line mega-string into the home row, and duplicating a
+// duplicate cannot grow the name without bound.
+check("project name blank rejected",
+      normalizedProjectName("   \n\t ") == nil
+      && normalizedProjectName("") == nil)
+check("project name whitespace collapsed",
+      normalizedProjectName("  My\n\n  Edit\t v2 ") == "My Edit v2")
+check("project name capped",
+      normalizedProjectName(String(repeating: "a", count: 200))?.count == 80)
+check("duplicate name suffix",
+      duplicatedProjectName("My Edit") == "My Edit copy"
+      && duplicatedProjectName("  ") == "Untitled Edit copy")
+let dupLong = duplicatedProjectName(String(repeating: "b", count: 200))
+check("duplicate name capped with suffix kept",
+      dupLong.count == 80 && dupLong.hasSuffix(" copy"))
+var nameHostile = CapProject()
+nameHostile.name = " \n "
+nameHostile.sanitize()
+check("sanitize blank project name", nameHostile.name == "Untitled Edit")
+nameHostile.name = String(repeating: "c", count: 500)
+nameHostile.sanitize()
+check("sanitize long project name", nameHostile.name.count == 80)
+// Overlay AABB crop: unrotated, rotated 90 (extents swap),
+// scaled, clamped at canvas edges, nil fully off-canvas.
+let cropA = overlayCropRect(centerX: 540, centerY: 960, halfW: 100,
+                            halfH: 50, rotationDegrees: 0, scale: 1,
+                            canvasW: 1080, canvasH: 1920)
+check("overlay crop unrotated",
+      cropA?.x == 440 && cropA?.y == 910
+      && cropA?.w == 200 && cropA?.h == 100)
+let cropB = overlayCropRect(centerX: 540, centerY: 960, halfW: 100,
+                            halfH: 50, rotationDegrees: 90, scale: 2,
+                            canvasW: 1080, canvasH: 1920)
+check("overlay crop rotated+scaled",
+      cropB?.w == 200 && cropB?.h == 400)
+let cropC = overlayCropRect(centerX: 20, centerY: 1900, halfW: 100,
+                            halfH: 50, rotationDegrees: 45, scale: 1,
+                            canvasW: 1080, canvasH: 1920)
+check("overlay crop clamped to canvas",
+      cropC?.x == 0 && (cropC?.y ?? 0) + (cropC?.h ?? 0) == 1920)
+check("overlay crop off-canvas nil",
+      overlayCropRect(centerX: -500, centerY: 960, halfW: 100,
+                      halfH: 50, rotationDegrees: 0, scale: 1,
+                      canvasW: 1080, canvasH: 1920) == nil
+      && overlayCropRect(centerX: 540, centerY: 960, halfW: 0,
+                         halfH: 50, rotationDegrees: 0, scale: 1,
+                         canvasW: 1080, canvasH: 1920) == nil)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")
