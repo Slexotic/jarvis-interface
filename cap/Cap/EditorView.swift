@@ -149,7 +149,7 @@ struct EditorView: View {
                           importAsOverlay = true
                           pendingImport = "files"; activeTool = nil
                       },
-                      onOpenTool: { activeTool = $0 })
+                      onOpenTool: { openTool($0) })
                 .environmentObject(store)
                 .presentationDetents([.height(380), .large])
                 .presentationDragIndicator(.visible)
@@ -431,10 +431,10 @@ struct EditorView: View {
                                 if already {
                                     // Stickers/shapes style in Stickers,
                                     // not Text (their controls aren't there).
-                                    activeTool = store.selectedOverlay.map {
+                                    openTool(store.selectedOverlay.map {
                                         overlayStyleToolName($0.kind) == "Stickers"
                                             ? CapTool.stickers : CapTool.text
-                                    } ?? .edit
+                                    } ?? .edit)
                                 } else {
                                     previewSelect(hit)
                                 }
@@ -959,7 +959,7 @@ struct EditorView: View {
                 .zIndex(selected ? 2 : 0)
                 .onTapGesture {
                     if selected {
-                        activeTool = overlay.kind == .sticker ? .stickers : .text
+                        openTool(overlay.kind == .sticker ? .stickers : .text)
                     } else {
                         store.selectedOverlayID = overlay.id
                         store.selectedClipID = nil
@@ -1087,7 +1087,7 @@ struct EditorView: View {
             }
             if store.project.music == nil && store.project.voice == nil
                 && store.project.audioClips.isEmpty {
-                Button { activeTool = .audio } label: {
+                Button { openTool(.audio) } label: {
                     Label("Add audio", systemImage: "music.note")
                         .font(.caption)
                         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -1204,18 +1204,30 @@ struct EditorView: View {
         onReplace(copy)
     }
 
+    /// Open a tool sheet, pausing first where a moving playhead
+    /// breaks the tool: Audio (speaker bleed into the mic), Text
+    /// (TTS preview/generate over playing preview), Keyframe
+    /// (sliders write a trail of keyframes as the playhead moves
+    /// during a drag), Animation (apply seeks the playhead,
+    /// desyncing the audio player), Project/AI (undo-crossing
+    /// work). The sheet is modal, so the transport cannot pause
+    /// playback once it is up.
+    private func openTool(_ tool: CapTool) {
+        switch tool {
+        case .project, .ai, .audio, .text, .keyframe, .animation:
+            pause()
+        default:
+            break
+        }
+        activeTool = tool
+    }
+
     // MARK: Bottom tool row
     private var toolRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
                 ForEach(CapTool.allCases) { tool in
-                    Button {
-                        // Audio too: recording over playing preview bleeds
-                        // speaker audio into the mic and moves the
-                        // playhead away from the take's start.
-                        if tool == .project || tool == .ai || tool == .audio { pause() }
-                        activeTool = tool
-                    } label: {
+                    Button { openTool(tool) } label: {
                         VStack(spacing: 5) {
                             Image(systemName: tool.icon).font(.system(size: 21))
                             Text(tool.rawValue).font(.caption2)

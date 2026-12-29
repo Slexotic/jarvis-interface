@@ -705,31 +705,39 @@ final class VoiceRecorder: NSObject, ObservableObject,
 struct OverlayPositionSliders: View {
     @EnvironmentObject var store: CapStore
     var overlay: Overlay
+    /// Keyframe sheet disables the transform sliders while the
+    /// playhead is outside the overlay (they would write its edge
+    /// keyframe unseen); Start/Duration stay usable.
+    var transformEnabled = true
     var body: some View {
         VStack(spacing: 10) {
             // Keyframe-aware (value at the playhead); position range
             // matches the preview-drag clamp so a dragged item's
             // slider is never out of range.
-            CapSlider(title: "Position X", value: Binding(
-                get: { store.overlayTransformValue(.x) },
-                set: { store.setOverlayTransformValue(.x, $0) }),
-                range: -0.1...1.1)
-            CapSlider(title: "Position Y", value: Binding(
-                get: { store.overlayTransformValue(.y) },
-                set: { store.setOverlayTransformValue(.y, $0) }),
-                range: -0.1...1.1)
-            CapSlider(title: "Scale", value: Binding(
-                get: { store.overlayTransformValue(.scale) },
-                set: { store.setOverlayTransformValue(.scale, $0) }),
-                range: 0.2...3)
-            CapSlider(title: "Rotation", value: Binding(
-                get: { store.overlayTransformValue(.rotation) },
-                set: { store.setOverlayTransformValue(.rotation, $0) }),
-                range: -180...180, format: "%.0f°")
-            CapSlider(title: "Opacity", value: Binding(
-                get: { store.overlayTransformValue(.opacity) },
-                set: { store.setOverlayTransformValue(.opacity, $0) }),
-                range: 0...1)
+            VStack(spacing: 10) {
+                CapSlider(title: "Position X", value: Binding(
+                    get: { store.overlayTransformValue(.x) },
+                    set: { store.setOverlayTransformValue(.x, $0) }),
+                    range: -0.1...1.1)
+                CapSlider(title: "Position Y", value: Binding(
+                    get: { store.overlayTransformValue(.y) },
+                    set: { store.setOverlayTransformValue(.y, $0) }),
+                    range: -0.1...1.1)
+                CapSlider(title: "Scale", value: Binding(
+                    get: { store.overlayTransformValue(.scale) },
+                    set: { store.setOverlayTransformValue(.scale, $0) }),
+                    range: 0.2...3)
+                CapSlider(title: "Rotation", value: Binding(
+                    get: { store.overlayTransformValue(.rotation) },
+                    set: { store.setOverlayTransformValue(.rotation, $0) }),
+                    range: -180...180, format: "%.0f°")
+                CapSlider(title: "Opacity", value: Binding(
+                    get: { store.overlayTransformValue(.opacity) },
+                    set: { store.setOverlayTransformValue(.opacity, $0) }),
+                    range: 0...1)
+            }
+            .disabled(!transformEnabled)
+            .opacity(transformEnabled ? 1 : 0.4)
             CapSlider(title: "Start", value: Binding(
                 get: { overlay.start },
                 set: { v in store.updateOverlay { $0.start = v } }),
@@ -770,7 +778,9 @@ struct TextSheet: View {
     @AppStorage("capTTSText") private var ttsText = ""
     @AppStorage("capTTSRate") private var ttsRate = 0.5
     @AppStorage("capTTSPitch") private var ttsPitch = 1.0
-    @State private var ttsGenerating = false
+    // Generating state lives on the store (store.isGeneratingTTS):
+    // switching tools recreates this sheet and reset a @State
+    // guard, allowing a duplicate voiceover mid-render.
     /// Persisted TTS voice (AVSpeechSynthesisVoice identifier;
     /// empty = default en-US voice).
     @AppStorage("capTTSVoiceID") private var ttsVoiceID = ""
@@ -827,46 +837,71 @@ struct TextSheet: View {
                     Label("Preview", systemImage: "play.circle")
                 }
                 .buttonStyle(.bordered).tint(CapTheme.accent)
+                .disabled(store.isGeneratingTTS)
             }
             .onAppear { loadVoices() }
             .onDisappear { TTSEngine.stopPreview() }
             Button {
-                let typed = ttsText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = typed.isEmpty
-                    ? (store.selectedOverlay?.text ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    : typed
-                guard !text.isEmpty else { store.status = "Type text first"; return }
-                guard !ttsGenerating else { return }
-                ttsGenerating = true
+                let text = ttsSpeakableText(
+                    typed: ttsText,
+                    selectedKind: store.selectedOverlay?.kind,
+                    selectedText: store.selectedOverlay?.text)
+                guard !text.isEmpty else {
+                    store.status = "Type text first"; return
+                }
+                // A voiceover with no clips has zero project
+                // duration: it would be added inaudible and
+                // unexportable, reported as success.
+                guard !store.project.clips.isEmpty else {
+                    store.status = "Add a clip first"; return
+                }
+                guard !store.isGeneratingTTS else { return }
+                store.isGeneratingTTS = true
+                TTSEngine.stopPreview()
+                // Capture every input now: rate/pitch/voice read
+                // inside the Task could pick up edits made while
+                // the render was starting.
                 let startAt = store.playhead
                 let generation = store.generationToken
+                let rate = Float(ttsClampedRate(ttsRate))
+                let pitch = Float(ttsClampedPitch(ttsPitch))
+                let voiceID = ttsVoiceID.isEmpty ? nil : ttsVoiceID
+                let mediaDir = store.mediaDir
                 Task {
-                    if let name = await TTSEngine.render(
-                        text: text, rate: Float(ttsRate),
-                        pitch: Float(ttsPitch),
-                        voiceIdentifier: ttsVoiceID.isEmpty ? nil : ttsVoiceID,
-                        in: store.mediaDir) {
-                        guard generation == store.generationToken else {
-                            store.status = "Voice cancelled — project changed"
-                            ttsGenerating = false; return
-                        }
-                        await store.setMusic(fileName: name, name: "TTS voice",
-                                             voice: true, start: startAt,
-                                             stackIfOccupied: true)
-                    } else {
+                    defer { store.isGeneratingTTS = false }
+                    guard let name = await TTSEngine.render(
+                        text: text, rate: rate, pitch: pitch,
+                        voiceIdentifier: voiceID, in: mediaDir) else {
                         store.status = "Text to speech failed"
+                        return
                     }
-                    ttsGenerating = false
+                    guard generation == store.generationToken else {
+                        // Rendered file belongs to no project now:
+                        // delete it instead of orphaning it in media/.
+                        try? FileManager.default.removeItem(
+                            at: mediaDir.appendingPathComponent(name))
+                        store.status = "Voice cancelled — project changed"
+                        return
+                    }
+                    let added = await store.setMusic(
+                        fileName: name, name: "TTS voice", voice: true,
+                        start: startAt, stackIfOccupied: true)
+                    if !added {
+                        try? FileManager.default.removeItem(
+                            at: mediaDir.appendingPathComponent(name))
+                    }
                 }
                 store.status = "Generating voice…"
             } label: {
-                Label("Generate voiceover", systemImage: "waveform")
+                Label(store.isGeneratingTTS
+                      ? "Generating voice…" : "Generate voiceover",
+                      systemImage: "waveform")
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
                     .background(CapTheme.panelLight)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .foregroundColor(.white)
             }
+            .disabled(store.isGeneratingTTS)
         }
     }
     /// System voices for the picker: current language first, then
@@ -874,6 +909,10 @@ struct TextSheet: View {
     /// filter would hide is kept in the list so the picker still
     /// shows the current selection.
     private func loadVoices() {
+        // Persisted rate/pitch outside the slider ranges left the
+        // sliders pinned while Generate used the raw values.
+        ttsRate = ttsClampedRate(ttsRate)
+        ttsPitch = ttsClampedPitch(ttsPitch)
         guard ttsVoices.isEmpty else { return }
         let current = String(Locale.current.identifier.prefix(2))
             .lowercased()
@@ -890,9 +929,15 @@ struct TextSheet: View {
                     : $0.name < $1.name
             }
         if !ttsVoiceID.isEmpty,
-           !voices.contains(where: { $0.identifier == ttsVoiceID }),
-           let saved = AVSpeechSynthesisVoice(identifier: ttsVoiceID) {
-            voices.insert(saved, at: 0)
+           !voices.contains(where: { $0.identifier == ttsVoiceID }) {
+            if let saved = AVSpeechSynthesisVoice(identifier: ttsVoiceID) {
+                voices.insert(saved, at: 0)
+            } else {
+                // Saved voice no longer installed: the picker
+                // selection matched no row and showed blank while
+                // the engine silently fell back to the default.
+                ttsVoiceID = ""
+            }
         }
         ttsVoices = voices
     }
@@ -1004,8 +1049,8 @@ enum TTSEngine {
             .playback, options: .mixWithOthers)
         try? AVAudioSession.sharedInstance().setActive(true)
         let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = rate
-        utterance.pitchMultiplier = pitch
+        utterance.rate = Float(ttsClampedRate(Double(rate)))
+        utterance.pitchMultiplier = Float(ttsClampedPitch(Double(pitch)))
         utterance.voice = voice(identifier: voiceIdentifier)
         let synth = AVSpeechSynthesizer()
         previewSynth = synth
@@ -1017,8 +1062,8 @@ enum TTSEngine {
         let name = "tts-\(UUID().uuidString).wav"
         let url = dir.appendingPathComponent(name)
         let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = rate
-        utterance.pitchMultiplier = pitch
+        utterance.rate = Float(ttsClampedRate(Double(rate)))
+        utterance.pitchMultiplier = Float(ttsClampedPitch(Double(pitch)))
         utterance.voice = voice(identifier: voiceIdentifier)
         // Box retains the synthesizer for the whole render; a bare
         // local could be released mid-render, truncating the file.
@@ -1033,38 +1078,63 @@ enum TTSEngine {
         return await withCheckedContinuation { continuation in
             // Write callback and timeout race on different queues:
             // claim the finish under a lock or the continuation can
-            // resume twice (crash).
+            // resume twice (crash). The callback also checks
+            // `finished` under the same lock before touching the
+            // file — after a timeout it used to keep writing (or
+            // recreate the just-deleted file as an orphan).
             func finish(_ value: String?) {
                 box.lock.lock()
                 let already = box.finished
                 box.finished = true
+                var closing = box.file
+                box.file = nil
                 box.lock.unlock()
                 guard !already else { return }
                 if value == nil {
                     box.synth.stopSpeaking(at: .immediate)
+                    closing = nil   // flush/close before deleting
                     try? FileManager.default.removeItem(at: url)
                 }
+                _ = closing
                 continuation.resume(returning: value)
             }
             box.synth.write(utterance) { buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer else { return }
                 if pcm.frameLength == 0 {
-                    // Terminator: success only if real audio was written.
-                    let ok = !box.failed && (box.file?.length ?? 0) > 0
+                    // Terminator: success only if real audio was
+                    // written. Close under the lock, finish after
+                    // releasing it (finish takes the lock itself).
+                    box.lock.lock()
+                    let ok = !box.finished && !box.failed
+                        && (box.file?.length ?? 0) > 0
+                    let wasFinished = box.finished
                     box.file = nil
-                    finish(ok ? name : nil)
+                    box.lock.unlock()
+                    if !wasFinished { finish(ok ? name : nil) }
                     return
                 }
-                if box.file == nil {
+                box.lock.lock()
+                if !box.finished {
+                    if box.file == nil {
+                        do {
+                            box.file = try AVAudioFile(
+                                forWriting: url,
+                                settings: pcm.format.settings)
+                        } catch { box.failed = true }
+                    }
                     do {
-                        box.file = try AVAudioFile(forWriting: url,
-                                                   settings: pcm.format.settings)
+                        try box.file?.write(from: pcm)
                     } catch { box.failed = true }
                 }
-                do { try box.file?.write(from: pcm) } catch { box.failed = true }
+                box.lock.unlock()
             }
-            // Timeout is a failure, not a silently truncated voiceover.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { finish(nil) }
+            // Timeout scaled to text length/rate (a fixed 60s
+            // failed long slow text); still a failure, not a
+            // silently truncated voiceover.
+            let timeout = ttsRenderTimeoutSeconds(
+                text: text, rate: Double(rate))
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + timeout) { finish(nil) }
         }
     }
 }
@@ -1372,6 +1442,9 @@ struct SpeedSheet: View {
 struct KeyframeSheet: View {
     @EnvironmentObject var store: CapStore
     var body: some View {
+        let inside = store.playheadInsideKeyframeItem
+        let keyframeCount = store.selectedClip?.keyframes.count
+            ?? store.selectedOverlay?.keyframes.count ?? 0
         VStack(alignment: .leading, spacing: 16) {
             Text("Keyframes animate position, scale, rotation and opacity between diamond points.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
@@ -1386,36 +1459,77 @@ struct KeyframeSheet: View {
                 }
                 Button("Clear") { store.clearKeyframes() }
                     .buttonStyle(.bordered).tint(.red)
+                    .disabled(keyframeCount == 0)
+            }
+            if keyframeCount > 0 {
+                HStack(spacing: 10) {
+                    Button {
+                        store.jumpToAdjacentKeyframe(forward: false)
+                    } label: {
+                        Label("Previous", systemImage: "diamond")
+                    }
+                    Button {
+                        store.deleteKeyframeAtPlayhead()
+                    } label: {
+                        Label("Delete at playhead", systemImage: "trash")
+                    }
+                    .tint(.red)
+                    Button {
+                        store.jumpToAdjacentKeyframe(forward: true)
+                    } label: {
+                        Label("Next", systemImage: "diamond.fill")
+                    }
+                }
+                .buttonStyle(.bordered).tint(CapTheme.accent)
+            }
+            if !inside, let range = store.keyframeItemRange {
+                // Add/sliders clamp to the item's edge out here, so
+                // they edited its first/last keyframe while it was
+                // off screen. Say so and offer the jump instead.
+                HStack(spacing: 10) {
+                    Text("Playhead is outside the selected item — keyframe controls are paused.")
+                        .font(.caption).foregroundColor(CapTheme.textDim)
+                    Spacer()
+                    Button("Go to start") { store.playhead = range.start }
+                        .buttonStyle(.bordered).tint(CapTheme.accent)
+                }
             }
             if let clip = store.selectedClip {
                 Text("\(clip.keyframes.count) keyframes on \(clip.name)")
                     .font(.subheadline)
-                CapSlider(title: "Position X", value: Binding(
-                    get: { store.clipTransformValue(.x) },
-                    set: { store.setClipTransformValue(.x, $0) }),
-                    range: -0.1...1.1)
-                CapSlider(title: "Position Y", value: Binding(
-                    get: { store.clipTransformValue(.y) },
-                    set: { store.setClipTransformValue(.y, $0) }),
-                    range: -0.1...1.1)
-                CapSlider(title: "Scale", value: Binding(
-                    get: { store.clipTransformValue(.scale) },
-                    set: { store.setClipTransformValue(.scale, $0) }),
-                    range: 0.3...3)
-                CapSlider(title: "Rotation", value: Binding(
-                    get: { store.clipTransformValue(.rotation) },
-                    set: { store.setClipTransformValue(.rotation, $0) }),
-                    range: -180...180, format: "%.0f°")
-                CapSlider(title: "Opacity", value: Binding(
-                    get: { store.clipTransformValue(.opacity) },
-                    set: { store.setClipTransformValue(.opacity, $0) }),
-                    range: 0...1)
+                VStack(spacing: 10) {
+                    CapSlider(title: "Position X", value: Binding(
+                        get: { store.clipTransformValue(.x) },
+                        set: { store.setClipTransformValue(.x, $0) }),
+                        range: -0.1...1.1)
+                    CapSlider(title: "Position Y", value: Binding(
+                        get: { store.clipTransformValue(.y) },
+                        set: { store.setClipTransformValue(.y, $0) }),
+                        range: -0.1...1.1)
+                    CapSlider(title: "Scale", value: Binding(
+                        get: { store.clipTransformValue(.scale) },
+                        set: { store.setClipTransformValue(.scale, $0) }),
+                        range: 0.3...3)
+                    CapSlider(title: "Rotation", value: Binding(
+                        get: { store.clipTransformValue(.rotation) },
+                        set: { store.setClipTransformValue(.rotation, $0) }),
+                        range: -180...180, format: "%.0f°")
+                    CapSlider(title: "Opacity", value: Binding(
+                        get: { store.clipTransformValue(.opacity) },
+                        set: { store.setClipTransformValue(.opacity, $0) }),
+                        range: 0...1)
+                }
+                .disabled(!inside)
+                .opacity(inside ? 1 : 0.4)
                 Text("Tip: add a keyframe, move the playhead, then change position/scale/rotation/opacity — the sliders write a keyframe at the playhead and Cap animates between them.")
                     .font(.caption).foregroundColor(CapTheme.textDim)
             } else if let overlay = store.selectedOverlay {
                 Text("\(overlay.keyframes.count) keyframes on overlay")
                     .font(.subheadline)
-                OverlayPositionSliders(overlay: overlay)
+                OverlayPositionSliders(overlay: overlay,
+                                       transformEnabled: inside)
+                Text("Tip: add a keyframe, move the playhead, then change position/scale/rotation/opacity — the sliders write a keyframe at the playhead and Cap animates between them.")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
             } else { SelectClipNote() }
         }
     }
@@ -2084,18 +2198,25 @@ struct AISheet: View {
                         captionIDs.contains($0.id)
                     }
                     store.save()
+                    try? FileManager.default.removeItem(
+                        at: store.mediaURL(name))
                     store.status = "Script voice cancelled — background removed"
                     return
                 }
                 // Voice starts with the scenes, not at 0 over old
                 // clips, and stacks instead of replacing an
                 // existing voiceover.
-                await store.setMusic(fileName: name, name: "Script voice",
-                                     voice: true,
-                                     start: store.project.clipStart(bgIndex),
-                                     stackIfOccupied: true,
-                                     pushUndoSnapshot: false)
-                store.status = "Script video built"
+                let voiceAdded = await store.setMusic(
+                    fileName: name, name: "Script voice", voice: true,
+                    start: store.project.clipStart(bgIndex),
+                    stackIfOccupied: true, pushUndoSnapshot: false)
+                if voiceAdded {
+                    store.status = "Script video built"
+                } else {
+                    try? FileManager.default.removeItem(
+                        at: store.mediaURL(name))
+                    store.status = "Script scenes built — voice failed"
+                }
             } else {
                 store.status = "Script scenes built — voice failed"
             }

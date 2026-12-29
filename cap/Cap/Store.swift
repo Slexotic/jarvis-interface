@@ -19,6 +19,11 @@ final class CapStore: ObservableObject {
     @Published var selectedOverlayID: UUID? = nil
     @Published var status = ""
     @Published var savedProjects: [SavedProjectInfo] = []
+    /// TTS render in flight. Lives on the store, not the Text
+    /// sheet: switching tools recreates the sheet, which reset
+    /// its @State guard and let a second Generate stack a
+    /// duplicate voiceover while the first was still rendering.
+    @Published var isGeneratingTTS = false
     private var projectGeneration = 0
     /// Token async sheet work captures so it can bail if the project
     /// changed while it was rendering/recognizing.
@@ -421,16 +426,22 @@ final class CapStore: ObservableObject {
                 : max(0, start)
         }
         let replaced = voice ? project.voice : project.music
+        // A track running past the project end is cut there in
+        // preview/export; say so instead of a plain "added" for
+        // a voiceover whose ending will never be heard.
+        let pastEnd = project.duration > 0
+            && track.start + dur > project.duration + 0.05
+            ? " — runs past the project end, the rest is cut" : ""
         if stack || (stackIfOccupied && replaced != nil) {
             project.audioClips.append(track)
             save()
-            status = "\(name) added as extra audio"
+            status = "\(name) added as extra audio\(pastEnd)"
             return true
         }
         if voice { project.voice = track } else { project.music = track }
         save()
-        status = replaced.map { "\(name) replaced \($0.name) (undo to restore)" }
-            ?? (voice ? "\(name) added" : "Music added: \(name)")
+        status = (replaced.map { "\(name) replaced \($0.name) (undo to restore)" }
+            ?? (voice ? "\(name) added" : "Music added: \(name)")) + pastEnd
         return true
     }
 
@@ -827,40 +838,147 @@ final class CapStore: ObservableObject {
         let local = min(max(playhead - o.start, 0), o.duration)
         updateOverlay { $0.setTransformValue(field, value, atLocal: local) }
     }
+    /// Timeline span of the selected clip/overlay for keyframing.
+    /// lead/trail are the transition overlaps: the clip is on
+    /// screen (local time clamped to its edge) during them.
+    private func selectedKeyframeItem()
+        -> (start: Double, duration: Double, lead: Double, trail: Double)? {
+        if let clip = selectedClip,
+           let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            return (project.clipStart(idx), clip.duration,
+                    idx > 0 ? project.overlap(after: idx - 1) : 0,
+                    project.overlap(after: idx))
+        }
+        if let clip = selectedClip {
+            return (clip.startTime, clip.duration, 0, 0)
+        }
+        if let o = selectedOverlay {
+            return (o.start, o.duration, 0, 0)
+        }
+        return nil
+    }
+    var keyframeItemRange: (start: Double, end: Double)? {
+        selectedKeyframeItem().map { ($0.start, $0.start + $0.duration) }
+    }
+    /// False when the playhead is outside the selected item:
+    /// keyframe writes clamp to the item's edge there, so Add and
+    /// the sliders silently edited the first/last keyframe while
+    /// the item was not even on screen.
+    var playheadInsideKeyframeItem: Bool {
+        guard let item = selectedKeyframeItem() else { return false }
+        return playhead >= item.start - item.lead - 0.001
+            && playhead <= item.start + item.duration + item.trail + 0.001
+    }
     func addKeyframe() {
-        guard selectedClip != nil || selectedOverlay != nil else {
+        guard let item = selectedKeyframeItem() else {
             status = "Select a clip or overlay first"; return
         }
-        pushUndo()
-        if let clip = selectedClip, let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
-            let local = min(max(playhead - project.clipStart(idx), 0), clip.duration)
-            let cur = clip.transform(atLocal: local)
-            // Upsert, not append: re-adding at (nearly) the same
-            // playhead stacked coincident keyframes.
-            upsertKeyframe(&project.clips[idx].keyframes, at: local,
-                           x: cur.x, y: cur.y, scale: cur.scale,
-                           rotation: cur.rotation, opacity: cur.opacity)
-            status = "Keyframe added — move playhead, adjust values, add another"
+        guard playheadInsideKeyframeItem else {
+            status = "Move the playhead inside it to add a keyframe"
+            return
+        }
+        let local = min(max(playhead - item.start, 0), item.duration)
+        // Interpolated, not base: adding a 2nd keyframe used to
+        // snap the item back to its base transform. Upsert on a
+        // copy first: an identical keyframe already there is a
+        // no-op and must not push undo / clear redo.
+        func upserted(_ kfs: [Keyframe],
+                      _ cur: (x: Double, y: Double, scale: Double,
+                              rotation: Double, opacity: Double))
+            -> [Keyframe]? {
+            var copy = kfs
+            return upsertKeyframe(&copy, at: local, x: cur.x, y: cur.y,
+                                  scale: cur.scale, rotation: cur.rotation,
+                                  opacity: cur.opacity) ? copy : nil
+        }
+        if let clip = selectedClip,
+           let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            guard let kfs = upserted(clip.keyframes,
+                                     clip.transform(atLocal: local)) else {
+                status = "Keyframe already there"; return
+            }
+            pushUndo(); project.clips[idx].keyframes = kfs
         } else if let clip = selectedClip,
-                  let idx = project.overlayClips.firstIndex(where: { $0.id == clip.id }) {
-            let local = min(max(playhead - clip.startTime, 0), clip.duration)
-            let cur = clip.transform(atLocal: local)
-            upsertKeyframe(&project.overlayClips[idx].keyframes, at: local,
-                           x: cur.x, y: cur.y, scale: cur.scale,
-                           rotation: cur.rotation, opacity: cur.opacity)
-            status = "Keyframe added — move playhead, adjust values, add another"
+                  let idx = project.overlayClips.firstIndex(
+                    where: { $0.id == clip.id }) {
+            guard let kfs = upserted(clip.keyframes,
+                                     clip.transform(atLocal: local)) else {
+                status = "Keyframe already there"; return
+            }
+            pushUndo(); project.overlayClips[idx].keyframes = kfs
         } else if let o = selectedOverlay,
-                  let idx = project.overlays.firstIndex(where: { $0.id == o.id }) {
-            let local = min(max(playhead - o.start, 0), o.duration)
-            // Interpolated, not base: adding a 2nd keyframe used to
-            // snap the overlay back to its base transform.
-            let cur = o.transform(atLocal: local)
-            upsertKeyframe(&project.overlays[idx].keyframes, at: local,
-                           x: cur.x, y: cur.y, scale: cur.scale,
-                           rotation: cur.rotation, opacity: cur.opacity)
-            status = "Keyframe added"
+                  let idx = project.overlays.firstIndex(
+                    where: { $0.id == o.id }) {
+            guard let kfs = upserted(o.keyframes,
+                                     o.transform(atLocal: local)) else {
+                status = "Keyframe already there"; return
+            }
+            pushUndo(); project.overlays[idx].keyframes = kfs
+        } else {
+            status = "Select a clip or overlay first"; return
         }
         save()
+        status = "Keyframe added — move playhead, adjust values, add another"
+    }
+    /// Remove the keyframe at (within 0.15s of) the playhead: the
+    /// sheet only had Clear-all, so one mistaken diamond meant
+    /// undo or losing every keyframe.
+    func deleteKeyframeAtPlayhead() {
+        guard let item = selectedKeyframeItem() else {
+            status = "Select a clip or overlay first"; return
+        }
+        guard playheadInsideKeyframeItem else {
+            status = "Move the playhead onto a keyframe to delete it"
+            return
+        }
+        let local = min(max(playhead - item.start, 0), item.duration)
+        func nearestIndex(_ kfs: [Keyframe]) -> Int? {
+            let nearest = kfs.indices.min {
+                abs(kfs[$0].time - local) < abs(kfs[$1].time - local)
+            }
+            guard let nearest, abs(kfs[nearest].time - local) <= 0.15
+            else { return nil }
+            return nearest
+        }
+        if let clip = selectedClip,
+           let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            guard let kf = nearestIndex(clip.keyframes) else {
+                status = "No keyframe at the playhead"; return
+            }
+            pushUndo(); project.clips[idx].keyframes.remove(at: kf)
+        } else if let clip = selectedClip,
+                  let idx = project.overlayClips.firstIndex(
+                    where: { $0.id == clip.id }) {
+            guard let kf = nearestIndex(clip.keyframes) else {
+                status = "No keyframe at the playhead"; return
+            }
+            pushUndo(); project.overlayClips[idx].keyframes.remove(at: kf)
+        } else if let o = selectedOverlay,
+                  let idx = project.overlays.firstIndex(
+                    where: { $0.id == o.id }) {
+            guard let kf = nearestIndex(o.keyframes) else {
+                status = "No keyframe at the playhead"; return
+            }
+            pushUndo(); project.overlays[idx].keyframes.remove(at: kf)
+        } else {
+            status = "Select a clip or overlay first"; return
+        }
+        save(); status = "Keyframe deleted"
+    }
+    /// Seek to the previous/next keyframe on the selected item.
+    func jumpToAdjacentKeyframe(forward: Bool) {
+        guard let item = selectedKeyframeItem() else {
+            status = "Select a clip or overlay first"; return
+        }
+        let kfs = selectedClip?.keyframes ?? selectedOverlay?.keyframes ?? []
+        let local = min(max(playhead - item.start, 0), item.duration)
+        guard let time = keyframeTimeToJump(kfs, fromLocal: local,
+                                            forward: forward) else {
+            status = forward ? "No keyframe after the playhead"
+                             : "No keyframe before the playhead"
+            return
+        }
+        playhead = min(max(item.start + time, 0), project.duration)
     }
     func clearKeyframes() {
         guard selectedClipID != nil || selectedOverlayID != nil else {
@@ -872,8 +990,26 @@ final class CapStore: ObservableObject {
             status = "No keyframes to clear"; return
         }
         pushUndo()
-        updateClip { $0.keyframes = [] }
-        updateOverlay { $0.keyframes = [] }
+        // Bake the on-screen transform into the base values:
+        // clearing alone snapped back to the stale pre-keyframe
+        // position/scale/rotation/opacity.
+        if let clip = selectedClip,
+           let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            let local = min(max(playhead - project.clipStart(idx), 0),
+                            clip.duration)
+            project.clips[idx].clearKeyframesBakingTransform(atLocal: local)
+        } else if let clip = selectedClip,
+                  let idx = project.overlayClips.firstIndex(
+                    where: { $0.id == clip.id }) {
+            let local = min(max(playhead - clip.startTime, 0), clip.duration)
+            project.overlayClips[idx]
+                .clearKeyframesBakingTransform(atLocal: local)
+        }
+        if let o = selectedOverlay,
+           let idx = project.overlays.firstIndex(where: { $0.id == o.id }) {
+            let local = min(max(playhead - o.start, 0), o.duration)
+            project.overlays[idx].clearKeyframesBakingTransform(atLocal: local)
+        }
         save(); status = "Keyframes cleared"
     }
 

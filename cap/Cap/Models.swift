@@ -572,9 +572,15 @@ func interpolateKeyframes(_ kfs: [Keyframe], at t: Double,
         if t >= a.time && t <= b.time {
             let p = (t - a.time) / max(0.0001, b.time - a.time)
             let e = p * p * (3 - 2 * p)
+            // Shortest path across the -180/180 wrap: 170 -> -170
+            // is a 20-degree turn, not a 340-degree spin the long
+            // way through 0.
+            let rotation = normalizedRotation(
+                a.rotation
+                + normalizedRotation(b.rotation - a.rotation) * e)
             return (a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e,
                     a.scale + (b.scale - a.scale) * e,
-                    a.rotation + (b.rotation - a.rotation) * e,
+                    rotation,
                     a.opacity + (b.opacity - a.opacity) * e)
         }
     }
@@ -872,20 +878,68 @@ func clipHitHalfExtents(scale: Double) -> (x: Double, y: Double) {
 /// Dragging a keyframed item must write a keyframe at the playhead:
 /// the renderer interpolates keyframes and ignores the base
 /// position/scale/rotation, so writing the base values alone made
-/// drags and position sliders appear to do nothing.
+/// drags and position sliders appear to do nothing. Returns false
+/// when the keyframe already there is identical, so a no-op Add
+/// tap does not push an undo snapshot and clear redo.
+@discardableResult
 func upsertKeyframe(_ kfs: inout [Keyframe], at t: Double,
                     x: Double, y: Double, scale: Double,
-                    rotation: Double, opacity: Double) {
+                    rotation: Double, opacity: Double) -> Bool {
     let kf = Keyframe(time: max(0, t), x: x, y: y, scale: scale,
                       rotation: rotation, opacity: opacity)
     if let i = kfs.firstIndex(where: { abs($0.time - t) <= 0.04 }) {
         var replaced = kf
         replaced.id = kfs[i].id
+        guard replaced != kfs[i] else { return false }
         kfs[i] = replaced
     } else {
         kfs.append(kf)
     }
     kfs.sort { $0.time < $1.time }
+    return true
+}
+
+/// Local time of the next/previous keyframe from `local`, or nil
+/// when there is none that way. Keyframes within 40ms of the
+/// playhead count as "here", so Next from on a keyframe moves to
+/// the following one instead of staying put.
+func keyframeTimeToJump(_ kfs: [Keyframe], fromLocal local: Double,
+                        forward: Bool) -> Double? {
+    let times = kfs.map(\.time).sorted()
+    if forward {
+        return times.first { $0 > local + 0.04 }
+    }
+    return times.last { $0 < local - 0.04 }
+}
+
+// MARK: - Text to speech (pure helpers, unit-tested)
+/// What Generate should speak: the typed text, else the selected
+/// text/caption overlay's words. A selected sticker/shape carries
+/// the default text "Text" and used to be spoken literally.
+func ttsSpeakableText(typed: String, selectedKind: OverlayKind?,
+                      selectedText: String?) -> String {
+    let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !typed.isEmpty { return typed }
+    guard selectedKind == .text || selectedKind == .caption,
+          let selectedText else { return "" }
+    return selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+/// Slider ranges, enforced in the engine too: a persisted value
+/// outside them (older build, hand-edited defaults) left the
+/// slider pinned at one end while Generate used the raw value.
+func ttsClampedRate(_ rate: Double) -> Double {
+    rate.isFinite ? min(max(rate, 0.3), 0.7) : 0.5
+}
+func ttsClampedPitch(_ pitch: Double) -> Double {
+    pitch.isFinite ? min(max(pitch, 0.5), 1.8) : 1.0
+}
+/// Render timeout scaled to the text: a fixed 60s failed long
+/// text at a slow rate even though the render was healthy
+/// (~13 chars/sec at rate 0.5, so chars/(26*rate) seconds of
+/// speech; allow 1.5x that plus slack, capped at 10 minutes).
+func ttsRenderTimeoutSeconds(text: String, rate: Double) -> Double {
+    let speech = Double(text.count) / (26 * ttsClampedRate(rate))
+    return min(600, max(60, speech * 1.5 + 10))
 }
 
 /// One component of a clip/overlay transform, for slider bindings.
@@ -950,6 +1004,16 @@ extension Overlay {
                            opacity: transform(atLocal: t).opacity)
         }
     }
+    /// Clear keyframes keeping what is on screen at `t`: the base
+    /// values were frozen when keyframing started (sliders write
+    /// keyframes only), so clearing alone snapped the overlay
+    /// back to that stale transform.
+    mutating func clearKeyframesBakingTransform(atLocal t: Double) {
+        let tr = transform(atLocal: t)
+        x = tr.x; y = tr.y; scale = tr.scale
+        rotation = tr.rotation; opacity = tr.opacity
+        keyframes = []
+    }
 }
 
 extension Clip {
@@ -1003,6 +1067,14 @@ extension Clip {
                            scale: newScale, rotation: newRotation,
                            opacity: transform(atLocal: t).opacity)
         }
+    }
+    /// Clear keyframes keeping what is on screen at `t` (see
+    /// Overlay.clearKeyframesBakingTransform).
+    mutating func clearKeyframesBakingTransform(atLocal t: Double) {
+        let tr = transform(atLocal: t)
+        posX = tr.x; posY = tr.y; scale = tr.scale
+        rotation = tr.rotation; opacity = tr.opacity
+        keyframes = []
     }
 }
 

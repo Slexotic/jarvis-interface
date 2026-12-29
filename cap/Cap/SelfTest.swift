@@ -47,6 +47,22 @@ enum SelfTest {
         let mid = interpolateKeyframes(kfs, at: 1,
             fallback: (0.5, 0.5, 1, 0, 1))
         check("keyframe mid", abs(mid.x - 0.5) < 0.01 && abs(mid.opacity - 0.5) < 0.01)
+        // Rotation interpolates the short way across -180/180.
+        let wrapKfs = [Keyframe(time: 0, x: 0.5, y: 0.5, scale: 1,
+                                rotation: 170, opacity: 1),
+                       Keyframe(time: 2, x: 0.5, y: 0.5, scale: 1,
+                                rotation: -170, opacity: 1)]
+        let wrapMid = interpolateKeyframes(wrapKfs, at: 1,
+                                           fallback: (0.5, 0.5, 1, 0, 1))
+        check("keyframe rotation wrap",
+              abs(abs(wrapMid.rotation) - 180) < 0.01)
+        check("tts helpers",
+              ttsSpeakableText(typed: "", selectedKind: .sticker,
+                               selectedText: "Text").isEmpty
+              && ttsClampedRate(2) == 0.7
+              && ttsRenderTimeoutSeconds(
+                  text: String(repeating: "a", count: 1300),
+                  rate: 0.3) > 200)
         // Catalogs non-empty (all free).
         check("transitions catalog", TransitionKind.allCases.count >= 18)
         check("filters catalog", FilterKind.allCases.count >= 18)

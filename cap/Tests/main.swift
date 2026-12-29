@@ -748,5 +748,78 @@ capProject2.sanitize()
 check("sanitize overlay count + text caps",
       capProject2.overlays.count == 256
       && capProject2.overlays[0].text.count == 1000)
+
+// TTS sheet + keyframe sheet audit (cycle 22).
+check("tts speakable typed wins",
+      ttsSpeakableText(typed: " hi ", selectedKind: .sticker,
+                       selectedText: "Text") == "hi")
+check("tts speakable sticker default not spoken",
+      ttsSpeakableText(typed: "  ", selectedKind: .sticker,
+                       selectedText: "Text").isEmpty
+      && ttsSpeakableText(typed: "", selectedKind: .shape,
+                          selectedText: "Text").isEmpty
+      && ttsSpeakableText(typed: "", selectedKind: nil,
+                          selectedText: nil).isEmpty)
+check("tts speakable selected text/caption fallback",
+      ttsSpeakableText(typed: "", selectedKind: .text,
+                       selectedText: " hello ") == "hello"
+      && ttsSpeakableText(typed: "", selectedKind: .caption,
+                          selectedText: "cap") == "cap")
+check("tts rate/pitch clamps",
+      ttsClampedRate(0.05) == 0.3 && ttsClampedRate(2) == 0.7
+      && ttsClampedRate(0.5) == 0.5 && ttsClampedRate(.nan) == 0.5
+      && ttsClampedPitch(0.1) == 0.5 && ttsClampedPitch(9) == 1.8
+      && ttsClampedPitch(.infinity) == 1.0)
+check("tts render timeout scales with text and rate",
+      ttsRenderTimeoutSeconds(text: "hi", rate: 0.5) == 60
+      && ttsRenderTimeoutSeconds(
+          text: String(repeating: "a", count: 1300), rate: 0.3) > 200
+      && ttsRenderTimeoutSeconds(
+          text: String(repeating: "a", count: 100000), rate: 0.3) == 600)
+var kf22 = [Keyframe(time: 0, x: 0.5, y: 0.5, scale: 1,
+                     rotation: 170, opacity: 1),
+            Keyframe(time: 2, x: 0.5, y: 0.5, scale: 1,
+                     rotation: -170, opacity: 1)]
+let kf22Mid = interpolateKeyframes(kf22, at: 1,
+                                   fallback: (0.5, 0.5, 1, 0, 1))
+check("keyframe rotation shortest path across wrap",
+      abs(abs(kf22Mid.rotation) - 180) < 0.01)
+let kf22Quarter = interpolateKeyframes(kf22, at: 0.5,
+                                       fallback: (0.5, 0.5, 1, 0, 1))
+check("keyframe rotation wrap quarter point",
+      kf22Quarter.rotation > 170 && kf22Quarter.rotation <= 180)
+check("upsert identical keyframe is a no-op",
+      !upsertKeyframe(&kf22, at: 0, x: 0.5, y: 0.5, scale: 1,
+                      rotation: 170, opacity: 1)
+      && kf22.count == 2)
+check("upsert changed keyframe reports change",
+      upsertKeyframe(&kf22, at: 0, x: 0.6, y: 0.5, scale: 1,
+                     rotation: 170, opacity: 1)
+      && kf22.count == 2 && kf22[0].x == 0.6)
+check("keyframe jump next/previous",
+      keyframeTimeToJump(kf22, fromLocal: 0, forward: true) == 2
+      && keyframeTimeToJump(kf22, fromLocal: 2, forward: false) == 0
+      && keyframeTimeToJump(kf22, fromLocal: 2, forward: true) == nil
+      && keyframeTimeToJump(kf22, fromLocal: 0, forward: false) == nil
+      && keyframeTimeToJump([], fromLocal: 0, forward: true) == nil)
+var kf22Clip = Clip(fileName: "k.mp4", name: "k", isImage: false,
+                    sourceDuration: 4)
+kf22Clip.posX = 0.1; kf22Clip.scale = 1
+kf22Clip.keyframes = [Keyframe(time: 0, x: 0.2, y: 0.5, scale: 1,
+                               rotation: 0, opacity: 1),
+                      Keyframe(time: 2, x: 0.8, y: 0.5, scale: 2,
+                               rotation: 0, opacity: 0.5)]
+kf22Clip.clearKeyframesBakingTransform(atLocal: 2)
+check("clear keyframes bakes clip transform",
+      kf22Clip.keyframes.isEmpty && kf22Clip.posX == 0.8
+      && kf22Clip.scale == 2 && kf22Clip.opacity == 0.5)
+var kf22Overlay = Overlay(kind: .text, text: "hi")
+kf22Overlay.x = 0.1
+kf22Overlay.keyframes = [Keyframe(time: 0, x: 0.9, y: 0.3, scale: 1.5,
+                                  rotation: 45, opacity: 0.8)]
+kf22Overlay.clearKeyframesBakingTransform(atLocal: 0)
+check("clear keyframes bakes overlay transform",
+      kf22Overlay.keyframes.isEmpty && kf22Overlay.x == 0.9
+      && kf22Overlay.y == 0.3 && kf22Overlay.rotation == 45)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")
