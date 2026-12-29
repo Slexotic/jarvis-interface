@@ -2138,8 +2138,8 @@ struct AISheet: View {
         bgFormat.scale = 1
         let image = UIGraphicsImageRenderer(size: size, format: bgFormat)
             .image { ctx in
-            let colors = [UIColor(red: 0, green: 0.45, blue: 0.55, alpha: 1).cgColor,
-                          UIColor(red: 0.35, green: 0.15, blue: 0.65, alpha: 1).cgColor]
+            let colors = [UIColor(white: 0.16, alpha: 1).cgColor,
+                          UIColor(white: 0.05, alpha: 1).cgColor]
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                       colors: colors as CFArray, locations: [0, 1])!
             ctx.cgContext.drawLinearGradient(

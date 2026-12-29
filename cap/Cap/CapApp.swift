@@ -14,13 +14,18 @@ struct CapApp: App {
 }
 
 enum CapTheme {
-    static let background = Color.black
-    static let panel = Color(red: 0.09, green: 0.09, blue: 0.10)
-    static let panelLight = Color(red: 0.16, green: 0.16, blue: 0.18)
-    static let sheet = Color(red: 0.11, green: 0.11, blue: 0.12)
-    static let accent = Color(red: 0, green: 0.78, blue: 0.82)   // teal
-    static let textDim = Color(white: 0.62)
-    static let clipBlue = Color(red: 0.10, green: 0.35, blue: 0.75)
+    // CapCut-style palette (his 2026-12-29 first-look verdict:
+    // "Cap is blue"): near-black background, neutral dark-gray
+    // cards/sheets, white primary, gray secondary, and the
+    // signature teal used sparingly (New project, Export, FREE
+    // badges, selection, slider tint). No blue/purple washes.
+    static let background = Color(red: 0.04, green: 0.04, blue: 0.04)
+    static let panel = Color(red: 0.11, green: 0.11, blue: 0.11)
+    static let panelLight = Color(red: 0.17, green: 0.17, blue: 0.17)
+    static let sheet = Color(red: 0.09, green: 0.09, blue: 0.09)
+    static let accent = Color(red: 0, green: 0.76, blue: 0.80)  // #00C2CB
+    static let textDim = Color(white: 0.58)
+    static let clipTrack = Color(white: 0.23)
 }
 
 struct RootView: View {
@@ -55,7 +60,7 @@ struct RootView: View {
     private var home: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 18) {
                     header
                     if searching {
                         HStack(spacing: 8) {
@@ -81,7 +86,7 @@ struct RootView: View {
                     projectsSection
                     Spacer(minLength: 30)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
                 .padding(.top, 10)
             }
             if !store.status.isEmpty {
@@ -136,12 +141,12 @@ struct RootView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            // Own logo mark: teal rounded square, white scissors-cut "C" play shape.
+            // Own logo mark: black rounded square, white scissors.
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(LinearGradient(colors: [CapTheme.accent,
-                                                  Color(red: 0.35, green: 0.4, blue: 1)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(Color.black)
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
                     .frame(width: 38, height: 38)
                 Image(systemName: "scissors")
                     .font(.system(size: 19, weight: .bold))
@@ -191,14 +196,10 @@ struct RootView: View {
                 Spacer()
                 Image(systemName: "chevron.right")
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 20).padding(.vertical, 22)
-            .background(LinearGradient(
-                colors: [Color(red: 0, green: 0.72, blue: 0.78),
-                         Color(red: 0.30, green: 0.38, blue: 0.98),
-                         Color(red: 0.62, green: 0.25, blue: 0.95)],
-                startPoint: .leading, endPoint: .trailing))
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .foregroundColor(.black)
+            .padding(.horizontal, 20).padding(.vertical, 20)
+            .background(CapTheme.accent)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
         }
     }
 
@@ -264,15 +265,15 @@ struct RootView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     templateCard("Beat Cut", "metronome",
-                                 [Color.purple, Color.blue])
+                                 [Color(white: 0.32), Color(white: 0.12)])
                     templateCard("Glow Edit", "sparkles",
-                                 [Color.orange, Color.pink])
+                                 [Color(white: 0.45), Color(white: 0.18)])
                     templateCard("Caption Style", "captions.bubble",
-                                 [Color.teal, Color.green])
+                                 [Color(white: 0.26), Color(white: 0.08)])
                     templateCard("Velocity", "gauge.with.dots.needle.67percent",
-                                 [Color.red, Color.orange])
+                                 [Color(white: 0.38), Color(white: 0.15)])
                     templateCard("Cinematic", "film",
-                                 [Color.indigo, Color.black])
+                                 [Color(white: 0.20), Color.black])
                 }
             }
         }
@@ -414,7 +415,7 @@ struct RootView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10)
                             .fill(LinearGradient(
-                                colors: [CapTheme.clipBlue, .purple],
+                                colors: [CapTheme.clipTrack, Color(white: 0.10)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing))
                             .frame(width: 54, height: 72)
@@ -455,7 +456,7 @@ struct RootView: View {
             navItem(4, "person.crop.circle", "Me")
         }
         .padding(.top, 10).padding(.bottom, 6)
-        .background(CapTheme.panel)
+        .background(CapTheme.background)
         .overlay(alignment: .top) {
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
         }

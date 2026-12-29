@@ -298,7 +298,7 @@ enum SelfTest {
             mediaURL: mediaURL)
         let placedPx = pixel(placedFrame, 0.25, 0.82)
         let mirroredPx = pixel(placedFrame, 0.25, 0.18)
-        check("overlay y not mirrored (bottom r=\(placedPx?.r ?? -1))",
+        check("overlay y not mirrored (bottom r=\(placedPx?.r ?? -1) top r=\(mirroredPx?.r ?? -1))",
               (placedPx?.r ?? 0) > 0.7 && (placedPx?.g ?? 1) < 0.3
               && (mirroredPx?.r ?? 1) < 0.3)
         var triProject = CapProject()

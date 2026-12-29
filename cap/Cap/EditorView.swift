@@ -630,7 +630,7 @@ struct EditorView: View {
             )
         }
         .frame(maxHeight: .infinity)
-        .background(CapTheme.panel.opacity(0.55))
+        .background(CapTheme.background)
     }
     private func zoomButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -697,8 +697,8 @@ struct EditorView: View {
                 let selected = store.selectedClipID == clip.id
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(LinearGradient(colors: [CapTheme.clipBlue,
-                                                      Color(red: 0.35, green: 0.25, blue: 0.8)],
+                        .fill(LinearGradient(colors: [CapTheme.clipTrack,
+                                                      Color(white: 0.12)],
                                              startPoint: .leading, endPoint: .trailing))
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 3) {
@@ -862,7 +862,7 @@ struct EditorView: View {
                 .padding(.horizontal, 6)
                 .frame(width: max(2, clip.duration * pxPerSecond), height: 26,
                        alignment: .leading)
-                .background(Color.blue.opacity(0.9))
+                .background(Color(white: 0.30))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .clipped()
                 .overlay {
@@ -930,8 +930,8 @@ struct EditorView: View {
                 .padding(.horizontal, 6)
                 .frame(width: max(2, overlay.duration * pxPerSecond), height: 26,
                        alignment: .leading)
-                .background(overlay.kind == .caption ? Color.orange.opacity(0.85)
-                            : Color.purple.opacity(0.85))
+                .background(overlay.kind == .caption ? Color(white: 0.45)
+                            : Color(white: 0.38))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .clipped()
                 .overlay {
@@ -1043,7 +1043,7 @@ struct EditorView: View {
                 audioBar(track: music,
                          selected: selectedAudioVoice == false,
                          icon: "music.note",
-                         color: Color.teal.opacity(0.85),
+                         color: Color(red: 0, green: 0.42, blue: 0.45),
                          onSelect: {
                              selectedAudioVoice = false
                              selectedAudioClipID = nil
@@ -1054,7 +1054,7 @@ struct EditorView: View {
                 audioBar(track: voice,
                          selected: selectedAudioVoice == true,
                          icon: "mic.fill",
-                         color: Color.green.opacity(0.8),
+                         color: Color(white: 0.40),
                          onSelect: {
                              selectedAudioVoice = true
                              selectedAudioClipID = nil
@@ -1073,7 +1073,7 @@ struct EditorView: View {
                         audioBar(track: clip,
                                  selected: selectedAudioClipID == clip.id,
                                  icon: "waveform",
-                                 color: Color.purple.opacity(0.8),
+                                 color: Color(white: 0.42),
                                  onSelect: {
                                      selectedAudioClipID = clip.id
                                      selectedAudioVoice = nil
