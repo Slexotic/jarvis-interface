@@ -90,6 +90,24 @@ func overlayStyleToolName(_ kind: OverlayKind) -> String {
     }
 }
 
+/// Whether opening a tool must pause playback first. Tools that
+/// write at the playhead (Edit/Stickers transform sliders trail a
+/// trail of keyframes, Captions adds at the playhead, Speed
+/// changes the timeline under the audio player, transition and
+/// animation picks seek) or record/generate audio break under a
+/// moving playhead, and the modal sheet hides the transport.
+/// Effects/Filters/Adjust/Overlay/Canvas stay live so the preview
+/// can play while they are tuned.
+func capToolPausesPlayback(_ toolName: String) -> Bool {
+    switch toolName {
+    case "Edit", "Audio", "Text", "Animation", "Speed",
+         "Keyframe", "Captions", "Stickers", "AI tools", "Project":
+        return true
+    default:
+        return false
+    }
+}
+
 /// Voiceover elapsed label ("0:07"); hostile/negative input clamps.
 func recordingElapsedText(_ seconds: Double) -> String {
     let total = Int(min(max(seconds.isFinite ? seconds : 0, 0), 359999))

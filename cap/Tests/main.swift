@@ -821,5 +821,12 @@ kf22Overlay.clearKeyframesBakingTransform(atLocal: 0)
 check("clear keyframes bakes overlay transform",
       kf22Overlay.keyframes.isEmpty && kf22Overlay.x == 0.9
       && kf22Overlay.y == 0.3 && kf22Overlay.rotation == 45)
+check("playhead-writing tools pause playback",
+      ["Edit", "Audio", "Text", "Animation", "Speed", "Keyframe",
+       "Captions", "Stickers", "AI tools", "Project"]
+        .allSatisfy(capToolPausesPlayback))
+check("live-preview tools keep playing",
+      ["Overlay", "Effects", "Filters", "Adjust", "Canvas", "Bogus"]
+        .allSatisfy { !capToolPausesPlayback($0) })
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

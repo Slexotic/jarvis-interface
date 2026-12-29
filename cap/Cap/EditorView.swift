@@ -748,7 +748,7 @@ struct EditorView: View {
                 .zIndex(selected ? 2 : 0)
                 .onTapGesture {
                     if selected {
-                        activeTool = .edit
+                        openTool(.edit)
                     } else {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
@@ -784,7 +784,7 @@ struct EditorView: View {
                     Button {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
-                        activeTool = .edit
+                        openTool(.edit)
                         store.status = "Pick a transition in Edit"
                     } label: {
                         ZStack {
@@ -890,7 +890,7 @@ struct EditorView: View {
                 .zIndex(selected ? 2 : 0)
                 .onTapGesture {
                     if selected {
-                        activeTool = .edit
+                        openTool(.edit)
                     } else {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
@@ -1147,8 +1147,7 @@ struct EditorView: View {
         .zIndex(selected ? 2 : 0)
         .onTapGesture {
             if selected {
-                pause()
-                activeTool = .audio
+                openTool(.audio)
             } else {
                 onSelect()
                 store.selectedClipID = nil
@@ -1205,20 +1204,16 @@ struct EditorView: View {
     }
 
     /// Open a tool sheet, pausing first where a moving playhead
-    /// breaks the tool: Audio (speaker bleed into the mic), Text
-    /// (TTS preview/generate over playing preview), Keyframe
-    /// (sliders write a trail of keyframes as the playhead moves
-    /// during a drag), Animation (apply seeks the playhead,
-    /// desyncing the audio player), Project/AI (undo-crossing
-    /// work). The sheet is modal, so the transport cannot pause
-    /// playback once it is up.
+    /// breaks the tool (see capToolPausesPlayback: Edit/Stickers
+    /// transform sliders trailed keyframes, Speed changed the
+    /// timeline under the audio player, Captions added at a
+    /// wandering playhead — those used to keep playing). Every
+    /// route into a tool goes through here; timeline tap-again
+    /// and the transition diamond used to set activeTool directly
+    /// and skip the pause. The sheet is modal, so the transport
+    /// cannot pause playback once it is up.
     private func openTool(_ tool: CapTool) {
-        switch tool {
-        case .project, .ai, .audio, .text, .keyframe, .animation:
-            pause()
-        default:
-            break
-        }
+        if capToolPausesPlayback(tool.rawValue) { pause() }
         activeTool = tool
     }
 

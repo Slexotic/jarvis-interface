@@ -24,6 +24,16 @@ final class CapStore: ObservableObject {
     /// its @State guard and let a second Generate stack a
     /// duplicate voiceover while the first was still rendering.
     @Published var isGeneratingTTS = false
+    /// Same sheet-recreation trap for the other async sheet jobs:
+    /// auto captions and script-to-video kept their busy flag in
+    /// @State, so dismissing and reopening the tool reset it and
+    /// a second run raced the first (duplicate scenes/voice, two
+    /// recognizers replacing each other's captions). The script
+    /// draft lives here too, so switching tools mid-build does
+    /// not wipe the text being built from.
+    @Published var isGeneratingCaptions = false
+    @Published var isBuildingScript = false
+    @Published var scriptDraft = ""
     private var projectGeneration = 0
     /// Token async sheet work captures so it can bail if the project
     /// changed while it was rendering/recognizing.

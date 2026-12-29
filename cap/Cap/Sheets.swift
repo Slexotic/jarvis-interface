@@ -1539,7 +1539,9 @@ struct KeyframeSheet: View {
 struct CaptionsSheet: View {
     @EnvironmentObject var store: CapStore
     @State private var manualText = ""
-    @State private var busy = false
+    // Busy lives on the store (store.isGeneratingCaptions):
+    // recreating this sheet reset a @State flag and let a second
+    // recognition run race the first.
     @State private var showCaptionImporter = false
     @State private var captionSourceID = ""
     @State private var srtExportURL: URL? = nil
@@ -1556,16 +1558,21 @@ struct CaptionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Button {
-                busy = true
-                Task { await autoCaptions(); busy = false }
+                guard !store.isGeneratingCaptions else { return }
+                store.isGeneratingCaptions = true
+                Task {
+                    await autoCaptions()
+                    store.isGeneratingCaptions = false
+                }
             } label: {
-                Label(busy ? "Listening…" : "Auto captions (free)",
+                Label(store.isGeneratingCaptions
+                      ? "Listening…" : "Auto captions (free)",
                       systemImage: "captions.bubble.fill")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
                     .background(CapTheme.accent).foregroundColor(.black)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            .disabled(busy)
+            .disabled(store.isGeneratingCaptions)
             let sourceOptions = captionSourceOptions(project: store.project)
             if sourceOptions.count > 1 {
                 Picker("Caption source", selection: Binding(
@@ -2006,8 +2013,9 @@ struct CanvasSheet: View {
 struct AISheet: View {
     @EnvironmentObject var store: CapStore
     var onOpenTool: (CapTool) -> Void = { _ in }
-    @State private var script = ""
-    @State private var isBuildingScript = false
+    // Script draft + building flag live on the store: recreating
+    // this sheet wiped the draft and reset the guard, so a second
+    // Build stacked duplicate scenes and voice over the first.
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("AI tools — free, on-device").font(.headline)
@@ -2036,18 +2044,20 @@ struct AISheet: View {
             }
             Divider().background(Color.white.opacity(0.12))
             Text("Script to video — gradient scenes + captions + voice").font(.headline)
-            TextField("One line per scene…", text: $script, axis: .vertical)
+            TextField("One line per scene…", text: Binding(
+                get: { store.scriptDraft },
+                set: { store.scriptDraft = $0 }), axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(3...6)
             Button {
                 scriptToVideo()
             } label: {
-                Label(isBuildingScript ? "Building…" : "Build from script",
+                Label(store.isBuildingScript ? "Building…" : "Build from script",
                       systemImage: "wand.and.stars")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(CapTheme.accent).foregroundColor(.black)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            .disabled(isBuildingScript)
+            .disabled(store.isBuildingScript)
             Text("Cloud AI generation, AI avatars and big asset libraries need their servers/accounts — Cap does everything that can run free on your phone.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
@@ -2116,8 +2126,8 @@ struct AISheet: View {
         store.status = "Split into \(pieces.count) parts (30s each, last may be shorter)"
     }
     private func scriptToVideo() {
-        guard !isBuildingScript else { return }
-        let lines = script.split(separator: "\n")
+        guard !store.isBuildingScript else { return }
+        let lines = store.scriptDraft.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         guard !lines.isEmpty else { store.status = "Write a script first"; return }
@@ -2155,12 +2165,12 @@ struct AISheet: View {
             min(12, max(1.5, Double(line.split(separator: " ").count) / 2.4))
         }
         let total = sceneDurations.reduce(0, +)
-        isBuildingScript = true
+        store.isBuildingScript = true
         // One undo snapshot for the whole build (background +
         // captions + voice), not one per fragment.
         store.pushUndo()
         Task {
-            defer { isBuildingScript = false }
+            defer { store.isBuildingScript = false }
             let added = await store.addClip(fileName: stored,
                                             name: "Script background",
                                             isImage: true,
