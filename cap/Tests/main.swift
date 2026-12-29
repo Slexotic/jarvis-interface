@@ -596,5 +596,41 @@ let legacyFraming = try? JSONDecoder().decode(
     CapProject.self, from: Data(#"{"name":"Old"}"#.utf8))
 check("legacy fitWholeClip defaults fill",
       legacyFraming?.fitWholeClip == false)
+// Home + sticker/shape (cycle 19): aspect-fit stickers, search,
+// overlay duplicate placement, overlay color/symbol sanitize.
+let fitWide = aspectFitSize(sourceW: 200, sourceH: 100, box: 80)
+let fitTall = aspectFitSize(sourceW: 50, sourceH: 100, box: 80)
+check("sticker aspect fit",
+      fitWide.w == 80 && fitWide.h == 40
+      && fitTall.w == 40 && fitTall.h == 80
+      && aspectFitSize(sourceW: 0, sourceH: 0, box: 80).w == 80)
+check("project search match",
+      projectNameMatches("Toothless Edit", query: "")
+      && projectNameMatches("Toothless Edit", query: "tooth")
+      && projectNameMatches("Café Cut", query: "cafe")
+      && !projectNameMatches("Toothless Edit", query: "flash"))
+var dupOverlay = Overlay(kind: .shape, symbol: "ellipse")
+dupOverlay.start = 1; dupOverlay.duration = 2
+let dupCopy = duplicatedOverlay(dupOverlay, projectDuration: 10)
+let dupClamped = duplicatedOverlay(dupOverlay, projectDuration: 2.5)
+check("overlay duplicate placement",
+      dupCopy.id != dupOverlay.id && dupCopy.start == 3
+      && dupClamped.start == 0.5
+      && duplicatedOverlay(dupOverlay, projectDuration: 0).start == 1)
+var messyOverlayProject = CapProject()
+var messy = Overlay(kind: .shape, symbol: "hexagon")
+messy.colorHex = "garbage"; messy.strokeHex = "12zz34"
+messy.backgroundHex = "nope"
+var blankSticker = Overlay(kind: .sticker, symbol: "  ")
+blankSticker.colorHex = "ffd54f"
+messyOverlayProject.overlays = [messy, blankSticker]
+messyOverlayProject.sanitize()
+check("overlay color/symbol sanitize",
+      messyOverlayProject.overlays[0].symbol == "rect"
+      && messyOverlayProject.overlays[0].colorHex == "#FFFFFF"
+      && messyOverlayProject.overlays[0].strokeHex == "#000000"
+      && messyOverlayProject.overlays[0].backgroundHex == nil
+      && messyOverlayProject.overlays[1].symbol == "star.fill"
+      && messyOverlayProject.overlays[1].colorHex == "#FFD54F")
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

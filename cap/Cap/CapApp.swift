@@ -28,6 +28,11 @@ struct RootView: View {
     @State private var inEditor = false
     @State private var tab = 0
     @State private var initialTool: CapTool? = nil
+    @State private var searchText = ""
+    @State private var searching = false
+    // Rename target: nil = closed, "" fileName = current project.
+    @State private var renameFileName: String? = nil
+    @State private var renameText = ""
 
     var body: some View {
         Group {
@@ -48,6 +53,24 @@ struct RootView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     header
+                    if searching {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundColor(CapTheme.textDim)
+                            TextField("Search projects", text: $searchText)
+                                .textFieldStyle(.plain)
+                                .autocorrectionDisabled()
+                            if !searchText.isEmpty {
+                                Button { searchText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(CapTheme.textDim)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .background(CapTheme.panel)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
                     newProjectButton
                     quickActions
                     templatesRow
@@ -58,13 +81,33 @@ struct RootView: View {
                 .padding(.top, 10)
             }
             if !store.status.isEmpty {
-                Text(store.status).font(.caption)
-                    .foregroundColor(CapTheme.accent)
-                    .padding(.vertical, 6)
+                // Tap to dismiss; status otherwise lingered forever.
+                Button { store.status = "" } label: {
+                    Text(store.status).font(.caption)
+                        .foregroundColor(CapTheme.accent)
+                        .padding(.vertical, 6)
+                }
             }
             bottomNav
         }
         .onAppear { store.refreshSaved() }
+        .alert("Rename project", isPresented: Binding(
+            get: { renameFileName != nil },
+            set: { if !$0 { renameFileName = nil } })) {
+            TextField("Project name", text: $renameText)
+            Button("Cancel", role: .cancel) { renameFileName = nil }
+            Button("Rename") {
+                if let fileName = renameFileName {
+                    if fileName.isEmpty {
+                        store.renameCurrent(renameText)
+                    } else if let info = store.savedProjects.first(
+                        where: { $0.fileName == fileName }) {
+                        store.renameSaved(info, to: renameText)
+                    }
+                }
+                renameFileName = nil
+            }
+        }
     }
 
     private var header: some View {
@@ -82,9 +125,30 @@ struct RootView: View {
             }
             Text("Cap").font(.system(size: 30, weight: .heavy))
             Spacer()
-            Image(systemName: "magnifyingglass").font(.title3)
-            Image(systemName: "bell").font(.title3)
-            Image(systemName: "gearshape").font(.title3)
+            // These were dead icons; every header control works now.
+            Button {
+                searching.toggle()
+                if !searching { searchText = "" }
+            } label: {
+                Image(systemName: "magnifyingglass").font(.title3)
+                    .foregroundColor(searching ? CapTheme.accent : .white)
+            }
+            Button {
+                store.status = "No notifications — Cap is fully local"
+            } label: {
+                Image(systemName: "bell").font(.title3)
+                    .foregroundColor(.white)
+            }
+            Button {
+                if store.project.hasContent {
+                    initialTool = .project; inEditor = true
+                } else {
+                    store.status = "Settings live in Project / Canvas inside the editor"
+                }
+            } label: {
+                Image(systemName: "gearshape").font(.title3)
+                    .foregroundColor(.white)
+            }
         }
     }
 
@@ -224,21 +288,56 @@ struct RootView: View {
                 .background(CapTheme.panel)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             } else {
-                if store.project.hasContent {
-                    projectRow(name: store.project.name,
-                               detail: "\(store.project.clips.count) clips · \(timeText(store.project.duration)) · \(store.project.ratio.rawValue)") {
-                        inEditor = true
-                    }
-                }
+                let showCurrent = store.project.hasContent
+                    && projectNameMatches(store.project.name,
+                                          query: searchText)
                 // Current project already has its own row above; its
                 // saved file would duplicate it here.
-                ForEach(store.savedProjects.filter {
+                let saved = store.savedProjects.filter {
                     $0.fileName != "saved-\(store.project.id.uuidString).json"
-                }) { info in
+                        && projectNameMatches($0.name, query: searchText)
+                }
+                if showCurrent {
+                    projectRow(name: store.project.name,
+                               detail: "\(store.project.clips.count) clips · \(timeText(store.project.duration)) · \(store.project.ratio.rawValue) · editing now") {
+                        inEditor = true
+                    } menu: {
+                        Button { inEditor = true } label: {
+                            Label("Continue editing", systemImage: "play.fill")
+                        }
+                        Button {
+                            renameText = store.project.name
+                            renameFileName = ""
+                        } label: {
+                            Label("Rename", systemImage: "pencil")
+                        }
+                        Button {
+                            if store.saveNamed(),
+                               let info = store.savedProjects.first(where: {
+                                   $0.fileName == "saved-\(store.project.id.uuidString).json"
+                               }) {
+                                store.duplicateSaved(info)
+                            }
+                        } label: {
+                            Label("Duplicate", systemImage: "plus.square.on.square")
+                        }
+                    }
+                }
+                ForEach(saved) { info in
                     projectRow(name: info.name, detail: info.detail) {
                         if store.openSaved(info) { inEditor = true }
-                    }
-                    .contextMenu {
+                    } menu: {
+                        Button {
+                            if store.openSaved(info) { inEditor = true }
+                        } label: {
+                            Label("Open", systemImage: "play.fill")
+                        }
+                        Button {
+                            renameText = info.name
+                            renameFileName = info.fileName
+                        } label: {
+                            Label("Rename", systemImage: "pencil")
+                        }
                         Button { store.duplicateSaved(info) } label: {
                             Label("Duplicate", systemImage: "plus.square.on.square")
                         }
@@ -249,33 +348,55 @@ struct RootView: View {
                         }
                     }
                 }
+                if !showCurrent && saved.isEmpty {
+                    Text("No projects match “\(searchText)”")
+                        .font(.caption).foregroundColor(CapTheme.textDim)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                }
             }
         }
     }
-    private func projectRow(name: String, detail: String,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(LinearGradient(colors: [CapTheme.clipBlue, .purple],
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
-                        .frame(width: 54, height: 72)
-                    Image(systemName: "play.fill").foregroundColor(.white)
+    private func projectRow<MenuContent: View>(
+        name: String, detail: String,
+        action: @escaping () -> Void,
+        @ViewBuilder menu: () -> MenuContent) -> some View {
+        HStack(spacing: 14) {
+            Button(action: action) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(LinearGradient(
+                                colors: [CapTheme.clipBlue, .purple],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing))
+                            .frame(width: 54, height: 72)
+                        Image(systemName: "play.fill")
+                            .foregroundColor(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(name).font(.subheadline.bold())
+                            .foregroundColor(.white).lineLimit(1)
+                        Text(detail).font(.caption)
+                            .foregroundColor(CapTheme.textDim)
+                    }
+                    Spacer()
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(name).font(.subheadline.bold()).foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(detail).font(.caption).foregroundColor(CapTheme.textDim)
-                }
-                Spacer()
-                Image(systemName: "ellipsis").foregroundColor(CapTheme.textDim)
             }
-            .padding(12)
-            .background(CapTheme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            // The ellipsis was a dead icon; it opens the row menu
+            // (rename/duplicate/delete were long-press only).
+            Menu {
+                menu()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundColor(CapTheme.textDim)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
+        .padding(12)
+        .background(CapTheme.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private var bottomNav: some View {
@@ -294,7 +415,9 @@ struct RootView: View {
     }
     private func navItem(_ index: Int, _ icon: String, _ title: String) -> some View {
         Button {
-            tab = index
+            // Home is the Edit tab; Templates/Inbox/Me are actions,
+            // not screens, so the highlight must not claim otherwise.
+            tab = 0
             if index == 2, store.newProject() { inEditor = true }
             if index == 0, store.project.hasContent { inEditor = true }
             if index == 1 {

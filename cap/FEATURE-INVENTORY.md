@@ -17,7 +17,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Canvas ratios 9:16/16:9/1:1/4:5/4:3/3:4/2.35:1, background blur/color, Fill (crop) vs Fit (whole clip over background) framing — Cap: all, plus custom background color picker; PiP always fits whole source.
 - Overlay (video/photo/text/sticker/shape), PiP position/scale/rotation — Cap: overlay import as clip, text/sticker/shape overlays draggable on the preview canvas (tap select, drag move with center guides, pinch scale, two-finger rotate, selection box; keyframed items get a keyframe at the playhead) plus sliders/keyframes. Transition audio crossfades over the overlap.
 - Text: fonts/styles/templates/animation/stroke/shadow/background/spacing — Cap: 6 font families, 10 style presets, animation, stroke/shadow/bg/spacing.
-- Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets).
+- Stickers — Cap: SF Symbol + emoji sticker catalog (own/system, not CapCut assets), aspect-fit rendering; shapes (rect/ellipse/triangle/line) style in the Stickers tab (kind/color/position/scale/rotation/opacity/duplicate/delete); overlay Duplicate works for text/sticker/shape/caption.
 - Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades, auto-ducking music under voice (level slider, preview+export) — Cap: all, plus stacked extra audio clips (SFX/second music/voiceover/TTS stack on their own lanes instead of replacing; timeline drag/trim + full controls each); SFX synthesized in-app (pop/whoosh/riser/impact/ding) instead of CapCut library.
 - Captions: auto captions (speech, source picker: voice/stacked voice/music/stacked audio/each clip), caption styles, manual captions, SRT/WebVTT import/export, karaoke word-highlight captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets + manual captions + SRT/WebVTT file import (replaces captions) and export via share sheet + karaoke highlight (spoken word lights up, timing proportional to word length; not speech-aligned per word).
 - Text-to-speech voices — Cap: system voices with a voice picker (current-language + English voices, persisted choice, preview button), rate/pitch, rendered to voice track; script-to-video uses the default voice.
@@ -26,7 +26,7 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Script to video — Cap: script lines → timed captions + TTS voice + gradient background.
 - Long video to shorts — Cap: split long clip into timed segments tool.
 - Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160 (short side, persisted choice), export-sheet 24/30/60 fps picker, output dimensions + size estimate shown, never watermark, share/save Photos.
-- Projects: save/open/duplicate-ish, autosave — Cap: local saved projects list.
+- Projects: save/open/duplicate-ish, autosave — Cap: local saved projects list with home search, row ellipsis menu (open/rename/duplicate/delete), working header search/bell/settings controls.
 
 ## Honest gaps (cannot honestly replicate in a sideloaded offline app)
 - CapCut's 12M-asset library: their templates, music/SFX catalog, sticker packs, fonts, transitions/effects packs (copyrighted assets + licensed music).

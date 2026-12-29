@@ -128,6 +128,12 @@ struct EditSheet: View {
                 editButton("Move ◀", "arrow.left") { store.moveSelectedClip(by: -1) }
                 editButton("Move ▶", "arrow.right") { store.moveSelectedClip(by: 1) }
             }
+            if store.selectedClip == nil, store.selectedOverlay != nil {
+                // Duplicate/Delete above work on overlays; Split/Merge/
+                // Move are clip-only and styling lives in its own tab.
+                Text("Overlay selected — style it in Text / Stickers / Animation / Keyframe. Duplicate and Delete above apply to it.")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
+            }
             if let clip = store.selectedClip {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Trim").font(.headline)
@@ -1064,7 +1070,7 @@ struct OverlaySheet: View {
                     }
                 }
             }
-            Text("Overlays sit on the row under your clips. Tap one in the timeline, then style it in Text / Stickers / Animation / Keyframe.")
+            Text("Overlays sit on the row under your clips. Tap one in the timeline, then style it in Text / Stickers (shapes too) / Animation / Keyframe.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
     }
@@ -1708,14 +1714,62 @@ struct StickersSheet: View {
                     }
                 }
             }
-            if let overlay = store.selectedOverlay, overlay.kind == .sticker {
+            // Shapes style here too: they were addable from Overlay
+            // but had no color/size/delete controls anywhere.
+            if let overlay = store.selectedOverlay,
+               overlay.kind == .sticker || overlay.kind == .shape {
+                Text(overlay.kind == .shape ? "Selected shape"
+                                            : "Selected sticker")
+                    .font(.headline)
+                if overlay.kind == .shape {
+                    HStack(spacing: 8) {
+                        ForEach([("rect", "square.fill"),
+                                 ("ellipse", "circle.fill"),
+                                 ("triangle", "triangle.fill"),
+                                 ("line", "minus")], id: \.0) { shape, icon in
+                            Button {
+                                store.updateOverlayDiscrete {
+                                    $0.symbol = shape
+                                }
+                            } label: {
+                                Image(systemName: icon)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(overlay.symbol == shape
+                                                ? CapTheme.accent
+                                                : CapTheme.panelLight)
+                                    .foregroundColor(overlay.symbol == shape
+                                                     ? .black : .white)
+                                    .clipShape(RoundedRectangle(
+                                        cornerRadius: 10))
+                            }
+                        }
+                    }
+                }
                 OverlayPositionSliders(overlay: overlay)
-                OverlayColorRow(title: "Color", current: overlay.colorHex) { hex in
-                    store.updateOverlayDiscrete { $0.colorHex = hex }
+                // Emoji ignore tint; showing the color row for them
+                // promised a change that never rendered.
+                if !overlay.symbol.hasPrefix("emoji:") {
+                    OverlayColorRow(title: "Color",
+                                    current: overlay.colorHex) { hex in
+                        store.updateOverlayDiscrete { $0.colorHex = hex }
+                    }
                 }
-                Button(role: .destructive) { store.deleteSelected() } label: {
-                    Label("Delete sticker", systemImage: "trash")
+                HStack(spacing: 10) {
+                    Button { store.duplicateSelected() } label: {
+                        Label("Duplicate",
+                              systemImage: "plus.square.on.square")
+                    }
+                    Spacer()
+                    Button(role: .destructive) {
+                        store.deleteSelected()
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
                 }
+            } else {
+                Text("Tap a sticker or shape in the timeline to style it here.")
+                    .font(.caption).foregroundColor(CapTheme.textDim)
             }
         }
     }

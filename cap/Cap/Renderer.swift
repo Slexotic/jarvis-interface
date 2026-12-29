@@ -880,10 +880,29 @@ final class CapRenderer {
                     (emoji as NSString).draw(at: CGPoint(x: -bounds.width / 2,
                                                          y: -bounds.height / 2),
                                              withAttributes: attrs)
-                } else if let symbol = UIImage(systemName: o.symbol)?
-                    .withTintColor(Self.color(o.colorHex), renderingMode: .alwaysOriginal) {
+                } else {
+                    // Aspect-fit (a square rect stretched non-square
+                    // symbols), rendered at target size so it stays
+                    // crisp at 4K, with a visible fallback if a saved
+                    // symbol name no longer exists.
                     let side = CGFloat(o.fontSize * 1.8) * unit
-                    symbol.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+                    let config = UIImage.SymbolConfiguration(
+                        pointSize: max(8, side))
+                    let symbol = (UIImage(systemName: o.symbol,
+                                          withConfiguration: config)
+                        ?? UIImage(systemName: "star.fill",
+                                   withConfiguration: config))?
+                        .withTintColor(Self.color(o.colorHex),
+                                       renderingMode: .alwaysOriginal)
+                    if let symbol {
+                        let fit = aspectFitSize(
+                            sourceW: Double(symbol.size.width),
+                            sourceH: Double(symbol.size.height),
+                            box: Double(side))
+                        symbol.draw(in: CGRect(
+                            x: -CGFloat(fit.w) / 2, y: -CGFloat(fit.h) / 2,
+                            width: CGFloat(fit.w), height: CGFloat(fit.h)))
+                    }
                 }
             case .shape:
                 let side = CGFloat(o.fontSize * 2.2) * unit
@@ -899,12 +918,16 @@ final class CapRenderer {
                     path.close(); path.fill()
                 case "line":
                     cg.setStrokeColor(Self.color(o.colorHex).cgColor)
-                    cg.setLineWidth(10 * unit)
+                    // Thickness follows the shape size; a fixed width
+                    // made big lines hair-thin and small ones blobs.
+                    cg.setLineWidth(max(2 * unit, side * 0.06))
+                    cg.setLineCap(.round)
                     cg.move(to: CGPoint(x: -side / 2, y: 0))
                     cg.addLine(to: CGPoint(x: side / 2, y: 0))
                     cg.strokePath()
                 default:
-                    UIBezierPath(roundedRect: rect, cornerRadius: 24 * unit).fill()
+                    UIBezierPath(roundedRect: rect,
+                                 cornerRadius: side * 0.12).fill()
                 }
             case .text, .caption:
                 // No floating caption pill for empty/whitespace text.

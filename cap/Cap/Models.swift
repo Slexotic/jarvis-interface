@@ -61,6 +61,39 @@ func normalizedHexColor(_ raw: String) -> String? {
     return "#" + s.uppercased()
 }
 
+/// Largest size with the source aspect that fits a square box.
+/// Sticker symbols were drawn into a square rect, stretching
+/// non-square symbols (music.note, arrows) out of shape.
+func aspectFitSize(sourceW: Double, sourceH: Double,
+                   box: Double) -> (w: Double, h: Double) {
+    guard sourceW > 0, sourceH > 0, box > 0 else { return (box, box) }
+    let scale = min(box / sourceW, box / sourceH)
+    return (sourceW * scale, sourceH * scale)
+}
+
+/// Home project search: blank query matches everything, otherwise
+/// a case/diacritic-insensitive substring of the project name.
+func projectNameMatches(_ name: String, query: String) -> Bool {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return true }
+    return name.range(of: q, options: [.caseInsensitive,
+                                        .diacriticInsensitive]) != nil
+}
+
+/// Copy of an overlay for Duplicate: new identity, placed right
+/// after the original on the timeline (clamped inside the project
+/// so the copy is never born past the end, invisible).
+func duplicatedOverlay(_ overlay: Overlay,
+                       projectDuration: Double) -> Overlay {
+    var copy = overlay
+    copy.id = UUID()
+    if projectDuration > 0 {
+        copy.start = min(overlay.end,
+                         max(0, projectDuration - overlay.duration))
+    }
+    return copy
+}
+
 enum TransitionKind: String, Codable, CaseIterable, Identifiable {
     case none = "None", fade = "Fade", dissolve = "Dissolve"
     case slideLeft = "Slide Left", slideRight = "Slide Right"
@@ -1145,6 +1178,26 @@ extension CapProject {
             overlays[i].y = min(max(overlays[i].y, -1), 2)
             overlays[i].fontSize = min(max(overlays[i].fontSize, 8), 400)
             overlays[i].strokeWidth = min(max(overlays[i].strokeWidth, 0), 30)
+            // Garbage colors rendered black (invisible text on a
+            // dark edit); normalize with visible defaults.
+            overlays[i].colorHex = normalizedHexColor(
+                overlays[i].colorHex) ?? "#FFFFFF"
+            overlays[i].strokeHex = normalizedHexColor(
+                overlays[i].strokeHex) ?? "#000000"
+            if let bg = overlays[i].backgroundHex {
+                overlays[i].backgroundHex = normalizedHexColor(bg)
+            }
+            // Unknown shape/sticker symbols rendered nothing at all.
+            if overlays[i].kind == .shape,
+               !["rect", "ellipse", "triangle", "line"]
+                .contains(overlays[i].symbol) {
+                overlays[i].symbol = "rect"
+            }
+            if overlays[i].kind == .sticker,
+               overlays[i].symbol.trimmingCharacters(
+                   in: .whitespaces).isEmpty {
+                overlays[i].symbol = "star.fill"
+            }
         }
         func cleanKeyframes(_ kfs: inout [Keyframe]) {
             for i in kfs.indices {

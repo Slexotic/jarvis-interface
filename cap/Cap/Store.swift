@@ -202,6 +202,33 @@ final class CapStore: ObservableObject {
         refreshSaved()
         status = "Deleted \(info.name)"
     }
+    /// Rename the open project (home ellipsis menu). Blank names
+    /// are rejected instead of saving an unnamed row.
+    func renameCurrent(_ rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { status = "Name can't be empty"; return }
+        guard name != project.name else { return }
+        pushUndo()
+        project.name = name
+        save(); refreshSaved(); status = "Renamed to \(name)"
+    }
+    func renameSaved(_ info: SavedProjectInfo, to rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { status = "Name can't be empty"; return }
+        let url = docs.appendingPathComponent(info.fileName)
+        guard let data = try? Data(contentsOf: url),
+              var p = try? JSONDecoder().decode(CapProject.self, from: data)
+        else { status = "Could not rename \(info.name)"; return }
+        p.sanitize()
+        p.name = name
+        do {
+            try JSONEncoder().encode(p).write(to: url, options: .atomic)
+            if p.id == project.id { project.name = name; save() }
+            refreshSaved(); status = "Renamed to \(name)"
+        } catch {
+            status = "Rename failed: \(error.localizedDescription)"
+        }
+    }
     func duplicateSaved(_ info: SavedProjectInfo) {
         let url = docs.appendingPathComponent(info.fileName)
         guard let data = try? Data(contentsOf: url),
@@ -451,10 +478,21 @@ final class CapStore: ObservableObject {
         save(); status = "Merged"
     }
     func duplicateSelected() {
+        // Overlays (text/sticker/shape/caption) duplicate too; the
+        // Edit sheet's Duplicate button silently did nothing on them.
+        if let overlay = selectedOverlay {
+            pushUndo()
+            let copy = duplicatedOverlay(overlay,
+                                         projectDuration: project.duration)
+            project.overlays.append(copy)
+            selectedOverlayID = copy.id; selectedClipID = nil
+            save(); status = "Duplicated"
+            return
+        }
         guard let clip = selectedClip,
               project.clips.contains(where: { $0.id == clip.id })
                 || project.overlayClips.contains(where: { $0.id == clip.id })
-        else { return }
+        else { status = "Select something to duplicate"; return }
         pushUndo()
         var copy = clip; copy.id = UUID(); copy.name += " copy"
         if let idx = project.clips.firstIndex(where: { $0.id == clip.id }) {

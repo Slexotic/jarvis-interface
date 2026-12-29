@@ -238,6 +238,32 @@ enum SelfTest {
             mediaURL: mediaURL)
         check("karaoke off no highlight",
               yellowPixels(plainCaptionFrame) == 0)
+        // Shape + sticker overlays render their color at center
+        // (shapes had no styling UI; stickers stretched to square).
+        var shapeProject = CapProject()
+        shapeProject.backgroundBlur = false
+        var shapeOverlay = Overlay(kind: .shape, symbol: "ellipse",
+                                   start: 0, duration: 2)
+        shapeOverlay.colorHex = "#FF0000"
+        shapeOverlay.fontSize = 200
+        shapeProject.overlays = [shapeOverlay]
+        let shapePx = pixel(CapRenderer.shared.frame(
+            project: shapeProject, at: 0.5, scale: 0.25,
+            mediaURL: mediaURL), 0.5, 0.5)
+        check("shape overlay renders r=\(shapePx?.r ?? -1)",
+              (shapePx?.r ?? 0) > 0.7 && (shapePx?.g ?? 1) < 0.3)
+        var stickerProject = CapProject()
+        stickerProject.backgroundBlur = false
+        var stickerOverlay = Overlay(kind: .sticker, symbol: "star.fill",
+                                     start: 0, duration: 2)
+        stickerOverlay.colorHex = "#FFD54F"
+        stickerOverlay.fontSize = 200
+        stickerProject.overlays = [stickerOverlay]
+        let stickerFrame = CapRenderer.shared.frame(
+            project: stickerProject, at: 0.5, scale: 0.25,
+            mediaURL: mediaURL)
+        check("sticker overlay renders \(yellowPixels(stickerFrame))",
+              yellowPixels(stickerFrame) >= 3)
         // Solid red image clip: invert at intensity 0 is identity,
         // at 1 it inverts; chroma key removes green to background.
         if solidPNG("selftest-red.png", .red),
