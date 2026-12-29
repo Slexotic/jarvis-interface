@@ -595,11 +595,11 @@ final class CapRenderer {
             }
         }
         guard let maskCG = maskUI.cgImage else { return img }
-        // CIImage(cgImage:) renders upright; no flip (the mask
-        // shapes are vertically symmetric, so the old flip was
-        // invisible here, but it mirrored overlays — see
-        // overlayImage).
         var mask = CIImage(cgImage: maskCG)
+        // UIKit origin is top-left; flip to CI bottom-left
+        // (same flip overlayImage needs — see there).
+        mask = mask.transformed(by: CGAffineTransform(scaleX: 1, y: -1)
+            .translatedBy(x: 0, y: -canvas.height))
         if feather > 0 {
             // Clamp first: the white shape touches frame edges for
             // split/rect, and blur against outside-black faded the
@@ -1076,17 +1076,16 @@ final class CapRenderer {
             }
         }
         guard let cg = ui.cgImage else { return nil }
-        // CIImage(cgImage:) already renders upright (top row up);
-        // the old vertical flip mirrored every overlay's y
-        // (captions at y=0.82 rendered at the top) and turned
-        // text glyphs upside down — center-symmetric pixel
-        // checks never caught it. Place the (possibly cropped)
-        // bitmap at its canvas position: UIKit crop.minY from
-        // the top is canvas.height - crop.maxY from the bottom.
+        // CIImage(cgImage:) puts the bitmap's top row at CI y=0,
+        // so flip vertically and place the (possibly cropped)
+        // bitmap at its canvas position. Verified by simulator
+        // pixel checks: shape at y=0.82 renders near the bottom,
+        // triangle apex points up (removing this flip mirrored
+        // both — cycle 25 CI run 130).
         return CIImage(cgImage: cg)
-            .transformed(by: CGAffineTransform(
-                translationX: crop.minX,
-                y: canvas.height - crop.maxY))
+            .transformed(by: CGAffineTransform(scaleX: 1, y: -1)
+                .translatedBy(x: crop.minX,
+                              y: -(canvas.height - crop.minY)))
     }
 
     static func font(name: String, size: CGFloat) -> UIFont {

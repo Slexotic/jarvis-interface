@@ -282,10 +282,10 @@ enum SelfTest {
               yellowPixels(stickerFrame) >= 3)
         // Overlay placement is NOT vertically mirrored: a shape
         // at y=0.82 (caption position) renders near the bottom,
-        // not the top, and a triangle's apex points up. The old
-        // bitmap flip passed every center-symmetric check while
-        // mirroring y and turning text upside down. Also covers
-        // AABB-cropped rasterization off-center (x=0.25).
+        // not the top, and a triangle's apex points up. Every
+        // earlier pixel check was center-symmetric, so a flip
+        // regression (cycle 25 run 130) passed them all. Also
+        // covers AABB-cropped rasterization off-center (x=0.25).
         var placedProject = CapProject()
         placedProject.backgroundBlur = false
         var placedShape = Overlay(kind: .shape, symbol: "ellipse",
