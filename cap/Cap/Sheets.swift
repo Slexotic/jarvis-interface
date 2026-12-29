@@ -74,7 +74,7 @@ struct ChipGrid<T: Identifiable>: View where T: Hashable {
                             .foregroundColor(CapTheme.accent)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .background(selected(item) ? CapTheme.accent.opacity(0.25)
+                    .background(selected(item) ? Color(white: 0.24)
                                 : CapTheme.panelLight)
                     .overlay {
                         if selected(item) {

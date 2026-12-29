@@ -169,7 +169,7 @@ struct EditorView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.project.name).font(.subheadline.bold()).lineLimit(1)
                 Text("\(store.project.ratio.rawValue) · \(store.project.fps)fps · FREE")
-                    .font(.caption2).foregroundColor(CapTheme.accent)
+                    .font(.caption2).foregroundColor(CapTheme.textDim)
             }
             Spacer()
             Button {
