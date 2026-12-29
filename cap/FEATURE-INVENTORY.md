@@ -21,11 +21,11 @@ auto captions, motion/camera tracking, AI avatars/generation Pro-locked).
 - Audio: music import, volume/fade/trim/speed, voiceover record, beat markers manual/BPM/auto-detect, clip volume/mute/fades, auto-ducking music under voice (level slider, preview+export) — Cap: all, plus stacked extra audio clips (SFX/second music/voiceover/TTS stack on their own lanes instead of replacing; timeline drag/trim + full controls each); SFX synthesized in-app (pop/whoosh/riser/impact/ding) instead of CapCut library.
 - Captions: auto captions (speech, source picker: voice/stacked voice/music/stacked audio/each clip), caption styles, manual captions, SRT/WebVTT import/export, karaoke word-highlight captions — Cap: Speech framework auto captions from music/voice/clip audio + caption style presets + manual captions + SRT/WebVTT file import (replaces captions) and export via share sheet + karaoke highlight (spoken word lights up, timing proportional to word length; not speech-aligned per word).
 - Text-to-speech voices — Cap: system voices with a voice picker (current-language + English voices, persisted choice, preview button), rate/pitch, rendered to voice track; script-to-video uses the default voice.
-- Templates — Cap: own template presets (Beat Cut/Glow/Caption/Velocity/Cinematic) applying ratio/filter/effect/transition/text; NOT CapCut's template/asset/music library (copyrighted service content).
+- Templates — Cap: own template presets (Beat Cut/Glow/Caption/Velocity/Cinematic) applying ratio/filter/effect/transition/text with explicit amounts (stale intensity-0 no longer hides them), PiP styled too, Beat Cut detects beats and splits on them, re-apply is a no-op; NOT CapCut's template/asset/music library (copyrighted service content).
 - Auto cut / beat sync — Cap: split-at-beats, auto beat detection.
 - Script to video — Cap: script lines → timed captions + TTS voice + gradient background.
-- Long video to shorts — Cap: split long clip into timed segments tool.
-- Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160 (short side, persisted choice), export-sheet 24/30/60 fps picker, output dimensions + size estimate shown, never watermark, share/save Photos.
+- Long video to shorts — Cap: split clip into 30s timeline parts (tail kept, speed/reverse/curve-aware).
+- Export 720/1080/4K, fps, no watermark — Cap: 720/1080/2160 (short side, persisted choice), export-sheet 24/30/60 fps picker (persisted), output dimensions + rough size estimate shown, stale previous export labelled after edits/settings change, missing-frame exports fail, never watermark, share/save Photos.
 - Projects: save/open/duplicate-ish, autosave — Cap: local saved projects list with home search, row ellipsis menu (open/rename/duplicate/delete), working header search/bell/settings controls.
 
 ## Honest gaps (cannot honestly replicate in a sideloaded offline app)

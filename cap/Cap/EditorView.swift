@@ -115,6 +115,9 @@ struct EditorView: View {
         .sheet(isPresented: $showExport) {
             ExportSheet(exporter: exporter).environmentObject(store)
                 .presentationDetents([.height(430), .large])
+                // Dismissing mid-export orphaned the render: it
+                // finished with no UI left to share/save it.
+                .interactiveDismissDisabled(exporter.isExporting)
         }
         .sheet(item: $activeTool, onDismiss: {
             if pendingImport == "photos" { showPhotoPicker = true }
@@ -137,7 +140,8 @@ struct EditorView: View {
                       onImportOverlayFiles: {
                           importAsOverlay = true
                           pendingImport = "files"; activeTool = nil
-                      })
+                      },
+                      onOpenTool: { activeTool = $0 })
                 .environmentObject(store)
                 .presentationDetents([.height(380), .large])
                 .presentationDragIndicator(.visible)
@@ -150,9 +154,9 @@ struct EditorView: View {
             Button { pause(); store.save(); onClose() } label: {
                 Image(systemName: "chevron.left").font(.headline)
             }
-            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+            Button { pause(); store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo).opacity(store.canUndo ? 1 : 0.35)
-            Button { store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+            Button { pause(); store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                 .disabled(!store.canRedo).opacity(store.canRedo ? 1 : 0.35)
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.project.name).font(.subheadline.bold()).lineLimit(1)
@@ -1193,7 +1197,10 @@ struct EditorView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
                 ForEach(CapTool.allCases) { tool in
-                    Button { activeTool = tool } label: {
+                    Button {
+                        if tool == .project || tool == .ai { pause() }
+                        activeTool = tool
+                    } label: {
                         VStack(spacing: 5) {
                             Image(systemName: tool.icon).font(.system(size: 21))
                             Text(tool.rawValue).font(.caption2)
@@ -1390,9 +1397,18 @@ struct ExportSheet: View {
     @EnvironmentObject var store: CapStore
     @ObservedObject var exporter: CapExporter
     @AppStorage("capExportResolution") private var resolution = 1080
-    @State private var exportFPS: Int? = nil
-    private var fps: Int { exportFPS ?? store.project.fps }
+    @AppStorage("capExportFPS") private var storedFPS = 0  // 0 = project fps
+    private var fps: Int { storedFPS > 0 ? storedFPS : store.project.fps }
+    /// The finished file no longer matches what is on screen
+    /// (edited / switched project / changed settings since).
+    private var exportIsStale: Bool {
+        guard exporter.exportedURL != nil else { return false }
+        return exporter.exportedProject != store.project
+            || exporter.exportedResolution != resolution
+            || exporter.exportedFPS != fps
+    }
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             Text("Export").font(.title3.bold())
             Text("No watermark · everything free")
@@ -1411,9 +1427,10 @@ struct ExportSheet: View {
                     }
                 }
             }
+            .disabled(exporter.isExporting)
             HStack(spacing: 10) {
                 ForEach([24, 30, 60], id: \.self) { rate in
-                    Button("\(rate)fps") { exportFPS = rate }
+                    Button("\(rate)fps") { storedFPS = rate }
                         .font(.subheadline.bold())
                         .padding(.horizontal, 16).padding(.vertical, 9)
                         .background(fps == rate ? CapTheme.accent : CapTheme.panelLight)
@@ -1421,6 +1438,7 @@ struct ExportSheet: View {
                         .clipShape(Capsule())
                 }
             }
+            .disabled(exporter.isExporting)
             // What will actually be written: dimensions follow the
             // ratio (resolution is the short side, so "1080p"
             // portrait is 1080x1920), size from the same bit rate
@@ -1432,7 +1450,7 @@ struct ExportSheet: View {
                                        fps: fps) + 192_000) / 8 / 1_000_000
             Text("\(dims.w) x \(dims.h) · \(fps)fps · "
                  + String(format: "%.1fs", store.project.duration)
-                 + " · about " + String(format: "%.1f MB", estMB))
+                 + " · roughly " + String(format: "%.1f MB", estMB))
                 .font(.caption).foregroundColor(CapTheme.textDim)
             if store.project.clips.isEmpty {
                 Text("Add a clip first")
@@ -1466,6 +1484,10 @@ struct ExportSheet: View {
                     .foregroundColor(.red)
             }
             if let url = exporter.exportedURL {
+                if exportIsStale {
+                    Text("Previous export — project or settings changed since. Export again for the current edit.")
+                        .font(.caption).foregroundColor(.orange)
+                }
                 HStack(spacing: 10) {
                     Button { exporter.saveToPhotos() } label: {
                         Label(exporter.savedToPhotos ? "Saved to Photos"
@@ -1489,6 +1511,7 @@ struct ExportSheet: View {
             Spacer()
         }
         .padding(20)
+        }
         .background(CapTheme.sheet.ignoresSafeArea())
         .foregroundColor(.white)
     }

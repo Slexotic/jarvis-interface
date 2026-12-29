@@ -10,6 +10,7 @@ struct ToolSheet: View {
     var onImportFiles: () -> Void
     var onImportOverlay: () -> Void = {}
     var onImportOverlayFiles: () -> Void = {}
+    var onOpenTool: (CapTool) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,7 +41,7 @@ struct ToolSheet: View {
                     case .captions: CaptionsSheet()
                     case .stickers: StickersSheet()
                     case .canvas: CanvasSheet()
-                    case .ai: AISheet()
+                    case .ai: AISheet(onOpenTool: onOpenTool)
                     case .project: ProjectSheet()
                     }
                 }
@@ -398,7 +399,7 @@ struct AudioSheet: View {
                     .buttonStyle(.bordered).tint(CapTheme.accent)
                 Button("Auto-detect beats") { store.autoBeats() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
-                Button("Split clips at beats") { splitAtBeats() }
+                Button("Split clips at beats") { store.splitClipsAtBeats() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
             }
             Text("\(store.project.beats.count) beats · clips snap in preview transport")
@@ -491,60 +492,6 @@ struct AudioSheet: View {
                        format: "%.1fs")
             }
         }
-    }
-    private func splitAtBeats() {
-        guard !store.project.beats.isEmpty else {
-            store.status = "Add beats first"; return
-        }
-        guard !store.project.clips.isEmpty else {
-            store.status = "Add a clip first"; return
-        }
-        let anyCut = store.project.clips.enumerated().contains {
-            index, clip in
-            let acc = store.project.clipStart(index)
-            return store.project.beats.contains {
-                $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2
-            }
-        }
-        guard anyCut else {
-            store.status = "No beats inside a clip to split at"; return
-        }
-        store.pushUndo()
-        var result: [Clip] = []
-        var reselected: UUID? = nil
-        for (index, clip) in store.project.clips.enumerated() {
-            // Beats are timeline times; clipStart includes transition
-            // overlap (summing durations drifted after a transition).
-            let acc = store.project.clipStart(index)
-            let cuts = store.project.beats
-                .filter { $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2 }
-                .map { $0 - acc }.sorted()
-            // splitClipPieces keeps every piece on its beat span
-            // (curve-speed average speed), keeps fades/animations/
-            // transition on the owning piece only, and rebases
-            // keyframes with boundary continuity. Pieces get new
-            // ids, so remember which piece replaces the selection
-            // (the old id left the editor with a stale selection).
-            let pieces = splitClipPieces(clip, atLocalPoints: cuts)
-            if clip.id == store.selectedClipID {
-                let local = min(max(store.playhead - acc, 0),
-                                clip.duration)
-                var pieceStart = 0.0
-                reselected = pieces.last?.id
-                for piece in pieces {
-                    if local < pieceStart + piece.duration {
-                        reselected = piece.id
-                        break
-                    }
-                    pieceStart += piece.duration
-                }
-            }
-            result += pieces
-        }
-        store.project.clips = result
-        if let reselected { store.selectedClipID = reselected }
-        store.save()
-        store.status = "Split into \(result.count) beat clips"
     }
 }
 enum SFXKind: String, CaseIterable, Identifiable {
@@ -1873,53 +1820,94 @@ struct CanvasSheet: View {
 // MARK: AI tools (on-device approximations, honest labels)
 struct AISheet: View {
     @EnvironmentObject var store: CapStore
+    var onOpenTool: (CapTool) -> Void = { _ in }
     @State private var script = ""
+    @State private var isBuildingScript = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("AI tools — free, on-device").font(.headline)
-            aiButton("Remove background (person)", "person.crop.rectangle.badge.plus") {
-                store.updateClipDiscrete { $0.effect = .personCutout }
-                store.status = store.selectedClip == nil
-                    ? "Select a clip first" : "Background removal on"
-            }
-            aiButton("Retouch", "face.smiling") {
-                store.updateClipDiscrete { $0.effect = .retouch }
-            }
-            aiButton("Relight", "lightbulb.fill") {
-                store.updateClipDiscrete { $0.effect = .relight }
-            }
+            aiEffectButton("Remove background (person)",
+                           "person cutout; main clips show blurred fill behind",
+                           "person.crop.rectangle.badge.plus", .personCutout)
+            aiEffectButton("Retouch", "on-device smoothing",
+                           "face.smiling", .retouch)
+            aiEffectButton("Relight", "brightness / shadow lift",
+                           "lightbulb.fill", .relight)
             aiButton("Auto captions", "captions.bubble.fill") {
-                store.status = "Open Captions → Auto captions"
+                onOpenTool(.captions)
             }
             aiButton("Auto beats + split at beats", "metronome") {
-                store.autoBeats()
+                // Chain detection into the split the label promises
+                // (it used to only detect). autoBeats snapshots
+                // before applying beats, so beats+split undo as one.
+                store.autoBeats { count in
+                    if count > 0 {
+                        store.splitClipsAtBeats(pushUndoSnapshot: false)
+                    }
+                }
             }
-            aiButton("Long video → shorts (30s parts)", "scissors") {
+            aiButton("Split clip into 30s parts", "scissors") {
                 splitIntoShorts()
             }
             Divider().background(Color.white.opacity(0.12))
-            Text("Script to video").font(.headline)
+            Text("Script to video — gradient scenes + captions + voice").font(.headline)
             TextField("One line per scene…", text: $script, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(3...6)
             Button {
                 scriptToVideo()
             } label: {
-                Label("Build from script", systemImage: "wand.and.stars")
+                Label(isBuildingScript ? "Building…" : "Build from script",
+                      systemImage: "wand.and.stars")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(CapTheme.accent).foregroundColor(.black)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
+            .disabled(isBuildingScript)
             Text("Cloud AI generation, AI avatars and big asset libraries need their servers/accounts — Cap does everything that can run free on your phone.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
     }
+    /// Toggle an AI effect on the selected clip: says so when
+    /// nothing is selected (Retouch/Relight used to no-op
+    /// silently), resets intensity (a prior 0 made "on"
+    /// invisible), and tapping again turns it off.
+    private func aiEffectButton(_ title: String, _ subtitle: String,
+                                _ icon: String,
+                                _ effect: EffectKind) -> some View {
+        let isOn = store.selectedClip?.effect == effect
+        return aiButton(title, icon, subtitle: subtitle, selected: isOn) {
+            guard store.selectedClip != nil else {
+                store.status = "Select a clip first"; return
+            }
+            if isOn {
+                store.updateClipDiscrete { $0.effect = .none }
+                store.status = "\(title) off"
+            } else {
+                store.updateClipDiscrete {
+                    $0.effect = effect; $0.effectAmount = 1
+                }
+                store.status = "\(title) on"
+            }
+        }
+    }
     private func aiButton(_ title: String, _ icon: String,
+                          subtitle: String? = nil, selected: Bool = false,
                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon).foregroundColor(CapTheme.accent)
-                Text(title).font(.subheadline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline)
+                    if let subtitle {
+                        Text(subtitle).font(.caption2)
+                            .foregroundColor(CapTheme.textDim)
+                    }
+                }
                 Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundColor(CapTheme.accent)
+                }
                 Text("FREE").font(.caption2.bold()).foregroundColor(CapTheme.accent)
             }
             .padding(14)
@@ -1931,25 +1919,19 @@ struct AISheet: View {
     private func splitIntoShorts() {
         guard let clip = store.selectedClip,
               let idx = store.project.clips.firstIndex(where: { $0.id == clip.id })
-        else { store.status = "Select a long clip first"; return }
-        store.pushUndo()
-        var pieces: [Clip] = []
-        var start = clip.trimStart
-        let end = clip.trimEnd ?? clip.sourceDuration
-        while start < end - 0.5 {
-            var piece = clip
-            piece.id = UUID()
-            piece.trimStart = start
-            piece.trimEnd = min(end, start + 30)
-            piece.name = clip.name + " part \(pieces.count + 1)"
-            pieces.append(piece)
-            start += 30
+        else { store.status = "Select a long main clip first"; return }
+        let pieces = shortsPieces(clip)
+        guard pieces.count > 1 else {
+            store.status = "Clip is already 30s or shorter"; return
         }
+        store.pushUndo()
         store.project.clips.replaceSubrange(idx...idx, with: pieces)
+        store.selectedClipID = pieces.first?.id
         store.save()
-        store.status = "Split into \(pieces.count) shorts"
+        store.status = "Split into \(pieces.count) parts (30s each, last may be shorter)"
     }
     private func scriptToVideo() {
+        guard !isBuildingScript else { return }
         let lines = script.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -1969,11 +1951,18 @@ struct AISheet: View {
                 gradient, start: .zero,
                 end: CGPoint(x: size.width, y: size.height), options: [])
         }
-        guard let data = image.pngData() else { return }
+        guard let data = image.pngData() else {
+            store.status = "Script build failed — background render"
+            return
+        }
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("script-bg-\(UUID().uuidString).png")
         try? data.write(to: tmp)
-        guard let stored = try? store.copyIntoMedia(tmp) else { return }
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard let stored = try? store.copyIntoMedia(tmp) else {
+            store.status = "Script build failed — could not save background"
+            return
+        }
         let generation = store.generationToken
         // Scene length follows line length (~2.4 words/sec at TTS rate
         // 0.5) instead of a fixed 3s that desynced voice and captions.
@@ -1981,11 +1970,18 @@ struct AISheet: View {
             min(12, max(1.5, Double(line.split(separator: " ").count) / 2.4))
         }
         let total = sceneDurations.reduce(0, +)
+        isBuildingScript = true
+        // One undo snapshot for the whole build (background +
+        // captions + voice), not one per fragment.
+        store.pushUndo()
         Task {
+            defer { isBuildingScript = false }
             let added = await store.addClip(fileName: stored,
                                             name: "Script background",
-                                            isImage: true)
-            guard added, generation == store.generationToken else {
+                                            isImage: true,
+                                            pushUndoSnapshot: false)
+            guard added, generation == store.generationToken,
+                  let bgID = store.selectedClipID else {
                 store.status = "Script cancelled — project changed"; return
             }
             // addClip selected the new background clip; size it to the
@@ -2003,16 +1999,31 @@ struct AISheet: View {
                 t += dur
             }
             store.save()
+            let captionIDs = Set(store.project.overlays.suffix(lines.count).map(\.id))
             let joined = lines.joined(separator: ". ")
             if let name = await TTSEngine.render(text: joined, rate: 0.5,
                                                  pitch: 1, in: store.mediaDir) {
-                guard generation == store.generationToken else {
-                    store.status = "Script voice cancelled — project changed"
+                // Revalidate after the render: if the background
+                // was deleted/trimmed meanwhile, sceneStart is
+                // stale and voice+captions would land wrong.
+                guard generation == store.generationToken,
+                      let bgIndex = store.project.clips
+                        .firstIndex(where: { $0.id == bgID }) else {
+                    store.project.overlays.removeAll {
+                        captionIDs.contains($0.id)
+                    }
+                    store.save()
+                    store.status = "Script voice cancelled — background removed"
                     return
                 }
-                // Voice starts with the scenes, not at 0 over old clips.
+                // Voice starts with the scenes, not at 0 over old
+                // clips, and stacks instead of replacing an
+                // existing voiceover.
                 await store.setMusic(fileName: name, name: "Script voice",
-                                     voice: true, start: sceneStart)
+                                     voice: true,
+                                     start: store.project.clipStart(bgIndex),
+                                     stackIfOccupied: true,
+                                     pushUndoSnapshot: false)
                 store.status = "Script video built"
             } else {
                 store.status = "Script scenes built — voice failed"
@@ -2024,12 +2035,16 @@ struct AISheet: View {
 // MARK: Project
 struct ProjectSheet: View {
     @EnvironmentObject var store: CapStore
+    @State private var nameText = ""
+    @State private var pendingDelete: SavedProjectInfo? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            TextField("Project name", text: Binding(
-                get: { store.project.name },
-                set: { v in store.project.name = v; store.save() }))
+            // Commit on submit, not per keystroke: the old binding
+            // saved blank names and rewrote project files (and
+            // re-rendered the preview) on every character.
+            TextField("Project name", text: $nameText)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit { store.renameCurrent(nameText) }
             HStack(spacing: 10) {
                 Button("Save project") { store.saveNamed() }
                     .buttonStyle(.borderedProminent)
@@ -2037,16 +2052,26 @@ struct ProjectSheet: View {
                 Button("New project") { store.newProject() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
             }
-            if !store.savedProjects.isEmpty {
+            // The open project is not a "saved" row: tapping it said
+            // "Already editing" and deleting it deleted the file
+            // under the edit in progress.
+            let others = store.savedProjects.filter {
+                $0.fileName != "saved-\(store.project.id.uuidString).json"
+            }
+            if !others.isEmpty {
                 Text("Saved projects").font(.headline)
-                ForEach(store.savedProjects) { info in
+                ForEach(others) { info in
                     HStack(spacing: 10) {
                         Button {
                             store.openSaved(info)
                         } label: {
                             HStack {
                                 Image(systemName: "film").foregroundColor(CapTheme.accent)
-                                Text(info.name).foregroundColor(.white)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(info.name).foregroundColor(.white)
+                                    Text(info.detail).font(.caption2)
+                                        .foregroundColor(CapTheme.textDim)
+                                }
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .foregroundColor(CapTheme.textDim)
@@ -2056,7 +2081,7 @@ struct ProjectSheet: View {
                             Image(systemName: "plus.square.on.square")
                                 .foregroundColor(CapTheme.accent)
                         }
-                        Button { store.deleteSaved(info) } label: {
+                        Button { pendingDelete = info } label: {
                             Image(systemName: "trash")
                                 .foregroundColor(.red)
                         }
@@ -2075,8 +2100,7 @@ struct ProjectSheet: View {
             }
             Text("Templates").font(.headline)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
-                ForEach(["Beat Cut", "Glow Edit", "Caption Style",
-                         "Velocity", "Cinematic"], id: \.self) { name in
+                ForEach(capTemplateNames, id: \.self) { name in
                     Button { applyTemplate(name) } label: {
                         VStack(spacing: 6) {
                             Image(systemName: "square.grid.2x2").font(.system(size: 20))
@@ -2094,64 +2118,77 @@ struct ProjectSheet: View {
             Text("\(store.project.clips.count) clips · \(store.project.overlays.count) overlays · \(String(format: "%.1f", store.project.duration))s")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
+        .onAppear {
+            nameText = store.project.name
+            store.refreshSaved()
+        }
+        .confirmationDialog(
+            "Delete saved project?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let info = pendingDelete {
+                Button("Delete \(info.name)", role: .destructive) {
+                    store.deleteSaved(info)
+                    pendingDelete = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("This deletes the saved edit file. It can't be undone.")
+        }
     }
     private func applyTemplate(_ name: String) {
-        let clipCount = store.project.clips.count
-        let captionCount = store.project.overlays
-            .filter { $0.kind == .caption }.count
-        if name == "Caption Style", captionCount == 0 {
-            store.status = "Caption Style: add captions first"; return
-        }
-        if name != "Caption Style", clipCount == 0 {
-            // Remember it; home/editor applies it once clips arrive is
-            // manual — say so instead of claiming success.
-            store.project.pendingTemplate = name
+        guard capTemplateNames.contains(name) else {
+            // Legacy/unknown pending name: say so and clear it
+            // instead of applying Cinematic under that name.
+            store.project.pendingTemplate = nil
             store.save()
-            store.status = "\(name) saved — add clips, then apply it here"
+            store.status = "Unknown template: \(name)"
             return
         }
+        let needsCaptions = name == "Caption Style"
+        let ready = needsCaptions
+            ? store.project.overlays.contains { $0.kind == .caption }
+            : !store.project.clips.isEmpty
+        guard ready else {
+            // Remember it (Caption Style too — it used to be the
+            // one template not saved as pending); apply is manual
+            // once clips/captions arrive, so say that.
+            store.project.pendingTemplate = name
+            store.save()
+            store.status = needsCaptions
+                ? "\(name) saved — add captions, then apply it here"
+                : "\(name) saved — add clips, then apply it here"
+            return
+        }
+        var candidate = store.project
+        applyCapTemplate(name, to: &candidate)
+        if candidate.pendingTemplate == name {
+            candidate.pendingTemplate = nil
+        }
+        guard candidate != store.project else {
+            store.status = "\(name) already applied"; return
+        }
         store.pushUndo()
-        switch name {
-        case "Beat Cut":
-            for i in store.project.clips.indices {
-                store.project.clips[i].transition = .zoomIn
-                store.project.clips[i].effect = .zoomPunch
-            }
-        case "Glow Edit":
-            for i in store.project.clips.indices {
-                store.project.clips[i].filter = .vivid
-                store.project.clips[i].effect = .glow
-                store.project.clips[i].transition = .flashWhite
-            }
-        case "Caption Style":
-            for i in store.project.overlays.indices
-            where store.project.overlays[i].kind == .caption {
-                store.project.overlays[i].backgroundHex = "#FFEB3B"
-                store.project.overlays[i].colorHex = "#000000"
-                store.project.overlays[i].fontName = "Heavy"
-            }
-        case "Velocity":
-            for i in store.project.clips.indices {
-                store.project.clips[i].speedCurve = .montage
-                store.project.clips[i].transition = .whip
-            }
-        default:
-            store.project.ratio = .landscape
-            for i in store.project.clips.indices {
-                store.project.clips[i].filter = .cinema
-                store.project.clips[i].effect = .letterbox
-                store.project.clips[i].transition = .fade
-            }
-        }
-        if store.project.pendingTemplate == name {
-            store.project.pendingTemplate = nil
-        }
+        store.project = candidate
         store.save()
         if name == "Beat Cut" {
             if store.project.music == nil {
                 store.status = "Beat Cut applied — add music for beat sync"
             } else {
-                store.autoBeats()
+                // Detect AND split on the beats, under the one
+                // undo snapshot above (it used to only detect,
+                // then overwrite this status).
+                store.autoBeats(pushUndoSnapshot: false) { count in
+                    if count > 0 {
+                        store.splitClipsAtBeats(pushUndoSnapshot: false)
+                    } else {
+                        store.status = "Beat Cut applied — no beats detected"
+                    }
+                }
                 store.status = "Beat Cut applied — detecting beats…"
             }
         } else {

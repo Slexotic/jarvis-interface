@@ -315,9 +315,13 @@ final class CapStore: ObservableObject {
         save()
     }
     func updateClipDiscrete(_ change: (inout Clip) -> Void) {
-        // A discrete tap with nothing selected must not push an undo
-        // snapshot (and clear redo) for a change that never happens.
-        guard selectedClip != nil else { return }
+        // A discrete tap with nothing selected — or one that sets
+        // the value already set (re-tapping an effect chip) — must
+        // not push an undo snapshot and clear redo for a change
+        // that never happens.
+        guard let before = selectedClip else { return }
+        var after = before; change(&after)
+        guard after != before else { return }
         pushUndo(); updateClip(change)
     }
     func updateOverlay(_ change: (inout Overlay) -> Void) {
@@ -338,7 +342,9 @@ final class CapStore: ObservableObject {
         save()
     }
     func updateOverlayDiscrete(_ change: (inout Overlay) -> Void) {
-        guard selectedOverlay != nil else { return }
+        guard let before = selectedOverlay else { return }
+        var after = before; change(&after)
+        guard after != before else { return }
         pushUndo(); updateOverlay(change)
     }
 
@@ -353,7 +359,8 @@ final class CapStore: ObservableObject {
         return name
     }
     @discardableResult
-    func addClip(fileName: String, name: String, isImage: Bool) async -> Bool {
+    func addClip(fileName: String, name: String, isImage: Bool,
+                 pushUndoSnapshot: Bool = true) async -> Bool {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0
         if isImage {
@@ -374,7 +381,7 @@ final class CapStore: ObservableObject {
         guard generation == projectGeneration else {
             status = "Import cancelled — project changed"; return false
         }
-        pushUndo()
+        if pushUndoSnapshot { pushUndo() }
         var clip = Clip(fileName: fileName, name: name, isImage: isImage, sourceDuration: dur)
         if isImage { clip.trimEnd = 3 }
         project.clips.append(clip)
@@ -389,7 +396,8 @@ final class CapStore: ObservableObject {
     /// import / voiceover / TTS no longer destroys the first).
     func setMusic(fileName: String, name: String, voice: Bool = false,
                   start: Double? = nil, stack: Bool = false,
-                  stackIfOccupied: Bool = false) async -> Bool {
+                  stackIfOccupied: Bool = false,
+                  pushUndoSnapshot: Bool = true) async -> Bool {
         let generation = projectGeneration
         let asset = AVURLAsset(url: mediaURL(fileName))
         guard !asset.tracks(withMediaType: .audio).isEmpty,
@@ -402,7 +410,7 @@ final class CapStore: ObservableObject {
         guard generation == projectGeneration else {
             status = "Import cancelled — project changed"; return false
         }
-        pushUndo()
+        if pushUndoSnapshot { pushUndo() }
         var track = AudioTrack(fileName: fileName, name: name, sourceDuration: dur)
         track.isVoice = voice
         if let start {
@@ -863,16 +871,79 @@ final class CapStore: ObservableObject {
         project.beats = stride(from: 0.0, through: project.duration, by: step).map { $0 }
         save(); status = "Beats generated at \(Int(bpm)) BPM"
     }
-    func autoBeats() {
+    /// Split every main clip at the beat markers inside it.
+    /// Shared by Audio, the AI sheet and the Beat Cut template —
+    /// the AI button and template used to promise a split they
+    /// never performed. False when there is nothing to split
+    /// (status says why; no undo snapshot is pushed).
+    @discardableResult
+    func splitClipsAtBeats(pushUndoSnapshot: Bool = true) -> Bool {
+        guard !project.beats.isEmpty else {
+            status = "Add beats first"; return false
+        }
+        guard !project.clips.isEmpty else {
+            status = "Add a clip first"; return false
+        }
+        let anyCut = project.clips.enumerated().contains { index, clip in
+            let acc = project.clipStart(index)
+            return project.beats.contains {
+                $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2
+            }
+        }
+        guard anyCut else {
+            status = "No beats inside a clip to split at"; return false
+        }
+        if pushUndoSnapshot { pushUndo() }
+        var result: [Clip] = []
+        var reselected: UUID? = nil
+        for (index, clip) in project.clips.enumerated() {
+            // Beats are timeline times; clipStart includes
+            // transition overlap (summing durations drifted).
+            let acc = project.clipStart(index)
+            let cuts = project.beats
+                .filter { $0 > acc + 0.2 && $0 < acc + clip.duration - 0.2 }
+                .map { $0 - acc }.sorted()
+            let pieces = splitClipPieces(clip, atLocalPoints: cuts)
+            if clip.id == selectedClipID {
+                let local = min(max(playhead - acc, 0), clip.duration)
+                var pieceStart = 0.0
+                reselected = pieces.last?.id
+                for piece in pieces {
+                    if local < pieceStart + piece.duration {
+                        reselected = piece.id
+                        break
+                    }
+                    pieceStart += piece.duration
+                }
+            }
+            result += pieces
+        }
+        project.clips = result
+        if let reselected { selectedClipID = reselected }
+        save()
+        status = "Split into \(result.count) beat clips"
+        return true
+    }
+    private var isDetectingBeats = false
+    func autoBeats(pushUndoSnapshot: Bool = true,
+                   completion: ((Int) -> Void)? = nil) {
         // Onset estimate from music waveform peaks (simple energy threshold).
-        guard let music = project.music else { status = "Add music first"; return }
+        guard !isDetectingBeats else {
+            status = "Already detecting beats…"; completion?(0); return
+        }
+        guard let music = project.music else {
+            status = "Add music first"; completion?(0); return
+        }
+        isDetectingBeats = true
         let generation = projectGeneration
         let url = mediaURL(music.fileName)
         Task.detached(priority: .userInitiated) {
             let sourceBeats = BeatDetector.detect(url: url, maxTime: 600)
             await MainActor.run {
+                self.isDetectingBeats = false
                 guard generation == self.projectGeneration else {
                     self.status = "Beat detection cancelled — project changed"
+                    completion?(0)
                     return
                 }
                 // Detector times are music-source seconds; map them onto
@@ -885,10 +956,13 @@ final class CapStore: ObservableObject {
                     .filter { $0 >= music.trimStart && $0 <= trimEnd }
                     .map { music.start + ($0 - music.trimStart) / speed }
                     .filter { $0 >= 0 && $0 <= self.project.duration }
-                if beats.isEmpty { self.status = "No beats detected" }
-                else {
-                    self.pushUndo(); self.project.beats = beats; self.save()
+                if beats.isEmpty {
+                    self.status = "No beats detected"; completion?(0)
+                } else {
+                    if pushUndoSnapshot { self.pushUndo() }
+                    self.project.beats = beats; self.save()
                     self.status = "\(beats.count) beats detected"
+                    completion?(beats.count)
                 }
             }
         }

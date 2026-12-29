@@ -695,6 +695,105 @@ func mergedClip(_ a: Clip, _ b: Clip) -> Clip? {
     return merged
 }
 
+/// Split a clip into <=`partDuration` TIMELINE parts ("long video
+/// to shorts"). The old sheet loop cut 30 SOURCE seconds (15s parts
+/// at 2x, 60s at 0.5x), dropped a final remainder of <=0.5s, and
+/// copied transition/animation/keyframes onto every piece. This
+/// goes through splitClipPieces, so reverse/curve/freeze spans,
+/// fades, animations and keyframes are owned correctly and the
+/// tail remainder is kept. A clip already short enough returns
+/// unchanged (caller must not claim a split happened).
+func shortsPieces(_ clip: Clip, partDuration: Double = 30) -> [Clip] {
+    guard partDuration > 0, clip.duration > partDuration + 0.05 else {
+        return [clip]
+    }
+    var cuts: [Double] = []
+    var t = partDuration
+    while t < clip.duration - 0.05 { cuts.append(t); t += partDuration }
+    var pieces = splitClipPieces(clip, atLocalPoints: cuts)
+    for i in pieces.indices { pieces[i].name = clip.name + " part \(i + 1)" }
+    return pieces
+}
+
+let capTemplateNames = ["Beat Cut", "Glow Edit", "Caption Style",
+                        "Velocity", "Cinematic"]
+
+/// Apply a named template to a candidate project. False for an
+/// unknown name (a legacy pendingTemplate used to fall into the
+/// default branch and silently apply Cinematic under the unknown
+/// name). Amounts/durations are set explicitly: a clip previously
+/// set to effect/filter intensity 0 or transition 0s stayed
+/// invisible while the sheet claimed "Template applied". The last
+/// clip gets no transition (it transitions into a next clip that
+/// does not exist); PiP clips get the look too, so the template
+/// does not stop at the main track.
+@discardableResult
+func applyCapTemplate(_ name: String, to project: inout CapProject) -> Bool {
+    func styleClips(filter: FilterKind?, effect: EffectKind?,
+                    transition: TransitionKind?) {
+        for i in project.clips.indices {
+            if let filter {
+                project.clips[i].filter = filter
+                project.clips[i].filterAmount = 1
+            }
+            if let effect {
+                project.clips[i].effect = effect
+                project.clips[i].effectAmount = 0.8
+            }
+            if let transition {
+                project.clips[i].transition =
+                    i + 1 < project.clips.count ? transition : .none
+                project.clips[i].transitionDuration = 0.5
+            }
+        }
+        for i in project.overlayClips.indices {
+            if let filter {
+                project.overlayClips[i].filter = filter
+                project.overlayClips[i].filterAmount = 1
+            }
+            if let effect {
+                project.overlayClips[i].effect = effect
+                project.overlayClips[i].effectAmount = 0.8
+            }
+        }
+    }
+    switch name {
+    case "Beat Cut":
+        styleClips(filter: nil, effect: .zoomPunch, transition: .zoomIn)
+    case "Glow Edit":
+        styleClips(filter: .vivid, effect: .glow, transition: .flashWhite)
+    case "Caption Style":
+        for i in project.overlays.indices
+        where project.overlays[i].kind == .caption {
+            project.overlays[i].backgroundHex = "#FFEB3B"
+            project.overlays[i].colorHex = "#000000"
+            project.overlays[i].fontName = "Heavy"
+            project.overlays[i].opacity = 1
+            project.overlays[i].strokeWidth = 0
+        }
+    case "Velocity":
+        for i in project.clips.indices {
+            project.clips[i].speedCurve = .montage
+        }
+        styleClips(filter: nil, effect: nil, transition: .whip)
+    case "Cinematic":
+        project.ratio = .landscape
+        styleClips(filter: .cinema, effect: .letterbox, transition: .fade)
+    default:
+        return false
+    }
+    return true
+}
+
+/// An export that silently dropped frames is not a success: the
+/// old gate allowed up to ~50% missing frames under an "Exported"
+/// status. Fail past a small allowance for a transient nil buffer.
+func exportFramesFailed(total: Int, appended: Int) -> Bool {
+    guard total > 0 else { return true }
+    let missing = total - appended
+    return missing > max(3, total / 100)
+}
+
 // MARK: - Preview direct manipulation (drag / pinch / rotate on canvas)
 
 /// Snap a normalized preview coordinate to the canvas center guide.

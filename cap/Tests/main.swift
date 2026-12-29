@@ -632,5 +632,77 @@ check("overlay color/symbol sanitize",
       && messyOverlayProject.overlays[0].backgroundHex == nil
       && messyOverlayProject.overlays[1].symbol == "star.fill"
       && messyOverlayProject.overlays[1].colorHex == "#FFD54F")
+// AI / templates / export honesty (cycle 20): shorts parts are
+// timeline seconds with the tail kept, templates set amounts and
+// reject unknown names, missing export frames fail.
+var longClip = Clip(fileName: "long.mp4", name: "Long", isImage: false,
+                    sourceDuration: 60.4)
+let shorts = shortsPieces(longClip)
+check("shorts keep tail remainder",
+      shorts.count == 3
+      && abs(shorts[0].duration - 30) < 0.001
+      && abs(shorts[2].duration - 0.4) < 0.01
+      && shorts[0].name == "Long part 1"
+      && shorts[2].name == "Long part 3")
+var fastClip = Clip(fileName: "fast.mp4", name: "Fast", isImage: false,
+                    sourceDuration: 130)
+fastClip.speed = 2
+let fastShorts = shortsPieces(fastClip)
+check("shorts parts are timeline seconds",
+      fastShorts.count == 3
+      && abs(fastShorts[0].duration - 30) < 0.001
+      && abs(fastShorts[2].duration - 5) < 0.001)
+var shortClip = Clip(fileName: "s.mp4", name: "S", isImage: false,
+                     sourceDuration: 20)
+check("shorts no-op when already short",
+      shortsPieces(shortClip).count == 1
+      && shortsPieces(shortClip)[0].id == shortClip.id)
+var revLong = Clip(fileName: "rl.mp4", name: "RL", isImage: false,
+                   sourceDuration: 70)
+revLong.reverse = true
+revLong.transition = .fade
+let revShorts = shortsPieces(revLong)
+check("shorts reverse order + transition ownership",
+      revShorts.count == 3
+      && abs(revShorts[0].trimStart - 40) < 0.001
+      && abs((revShorts[0].trimEnd ?? 0) - 70) < 0.001
+      && revShorts[0].transition == .none
+      && revShorts[2].transition == .fade)
+var tmplProject = CapProject()
+var dimClip = Clip(fileName: "a.mp4", name: "A", isImage: false,
+                   sourceDuration: 4)
+dimClip.effectAmount = 0; dimClip.filterAmount = 0
+dimClip.transitionDuration = 0
+var dimClip2 = dimClip; dimClip2.id = UUID()
+tmplProject.clips = [dimClip, dimClip2]
+var dimPiP = dimClip; dimPiP.id = UUID()
+tmplProject.overlayClips = [dimPiP]
+check("template sets amounts, skips last transition, styles PiP",
+      applyCapTemplate("Glow Edit", to: &tmplProject)
+      && tmplProject.clips[0].effectAmount == 0.8
+      && tmplProject.clips[0].filterAmount == 1
+      && tmplProject.clips[0].transitionDuration == 0.5
+      && tmplProject.clips[1].transition == .none
+      && tmplProject.overlayClips[0].filter == .vivid)
+let tmplBefore = tmplProject
+check("template reapply is a no-op candidate",
+      applyCapTemplate("Glow Edit", to: &tmplProject)
+      && tmplProject == tmplBefore)
+check("unknown template rejected",
+      !applyCapTemplate("Old Template", to: &tmplProject)
+      && tmplProject == tmplBefore)
+var capProject = CapProject()
+var dimCaption = Overlay(kind: .caption, text: "hi")
+dimCaption.opacity = 0; dimCaption.strokeWidth = 9
+capProject.overlays = [dimCaption]
+check("caption template restores visibility",
+      applyCapTemplate("Caption Style", to: &capProject)
+      && capProject.overlays[0].opacity == 1
+      && capProject.overlays[0].strokeWidth == 0)
+check("export missing frames fail",
+      !exportFramesFailed(total: 300, appended: 300)
+      && !exportFramesFailed(total: 300, appended: 297)
+      && exportFramesFailed(total: 300, appended: 200)
+      && exportFramesFailed(total: 0, appended: 0))
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

@@ -9,6 +9,13 @@ final class CapExporter: ObservableObject {
     @Published var progress = 0.0
     @Published var status = ""
     @Published var exportedURL: URL? = nil
+    /// Snapshot of what exportedURL actually contains, so the
+    /// sheet can label it stale after edits / project switches /
+    /// settings changes instead of presenting an old (or another
+    /// project's) video as the current export.
+    @Published var exportedProject: CapProject? = nil
+    @Published var exportedResolution = 0
+    @Published var exportedFPS = 0
     @Published var savingToPhotos = false
     @Published var savedToPhotos = false
     private var cancelRequested = false
@@ -249,7 +256,9 @@ final class CapExporter: ObservableObject {
         guard !isExporting else { return }
         guard !project.clips.isEmpty else { status = "Add a clip first"; return }
         isExporting = true; progress = 0; cancelRequested = false
-        savedToPhotos = false
+        // savedToPhotos resets on success only: resetting here let
+        // a failed re-export re-save the previous file as a
+        // duplicate while calling it the new export.
         // Keep the previous export until the new one succeeds: a
         // failed/cancelled re-export used to delete the only copy.
         let previousExport = exportedURL
@@ -341,13 +350,16 @@ final class CapExporter: ObservableObject {
                 appendedFrames += 1
                 progress = Double(frame) / Double(totalFrames) * 0.85
             }
-            guard appendedFrames > 0, appendedFrames * 2 >= totalFrames else {
+            guard !exportFramesFailed(total: totalFrames,
+                                      appended: appendedFrames) else {
                 throw NSError(domain: "Cap", code: 7,
                     userInfo: [NSLocalizedDescriptionKey:
                         "Render failed — frames could not be produced"])
             }
             input.markAsFinished()
+            status = "Finishing render…"
             await writer.finishWriting()
+            if cancelRequested { throw CancellationError() }
             guard writer.status == .completed else {
                 throw writer.error ?? NSError(domain: "Cap", code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "Render failed"])
@@ -416,6 +428,10 @@ final class CapExporter: ObservableObject {
                 try? FileManager.default.removeItem(at: previousExport)
             }
             exportedURL = final
+            exportedProject = project
+            exportedResolution = resolution
+            exportedFPS = fps
+            savedToPhotos = false
             status = "Exported — no watermark"
             pruneExports(in: exportsDir, keeping: final)
         } catch is CancellationError {
