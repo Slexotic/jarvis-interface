@@ -1076,19 +1076,18 @@ final class CapRenderer {
             }
         }
         guard let cg = ui.cgImage else { return nil }
-        // CIImage(cgImage:) puts the bitmap's top row at CI y=0,
-        // so flip vertically and place the (possibly cropped)
-        // bitmap at its canvas position. Verified by simulator
-        // pixel checks: shape at y=0.82 renders near the bottom,
-        // triangle apex points up (removing this flip mirrored
-        // both — cycle 25 CI run 130).
-        // Explicit matrix: x' = x + crop.minX,
-        // y' = (canvas.height - crop.minY) - y. Bitmap top row
-        // lands at the crop's top edge in CI (y-up) coords.
+        // CIImage(cgImage:) is upright in CI (y-up) space: extent
+        // origin is the bitmap's bottom-left. The crop rect is in
+        // UIKit top-left coords, so place the bitmap's bottom-left
+        // at (crop.minX, canvas.height - crop.maxY) with NO flip.
+        // Flipping (cycles 25-26, CI runs 130-132) mirrored the
+        // placement: a shape at y=0.82 rendered at the top
+        // (selftest bottom r=0.0 top r=1.0) while center-symmetric
+        // checks kept passing.
         return CIImage(cgImage: cg)
             .transformed(by: CGAffineTransform(
-                a: 1, b: 0, c: 0, d: -1,
-                tx: crop.minX, ty: canvas.height - crop.minY))
+                translationX: crop.minX,
+                y: canvas.height - crop.maxY))
     }
 
     static func font(name: String, size: CGFloat) -> UIFont {
