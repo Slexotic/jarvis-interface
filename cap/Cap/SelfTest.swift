@@ -173,9 +173,14 @@ enum SelfTest {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return nil }
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-            // CGContext origin is bottom-left; fy is from the top.
+            // Bitmap buffer rows run top-to-bottom in memory, so
+            // fy (from the top) indexes rows directly. The old
+            // (1 - fy) mapping inverted every sample; symmetric
+            // checks (center/corners/fit/export-vs-preview) hid
+            // it, and only the asymmetric overlay placement and
+            // triangle checks exposed it (CI runs 130-135).
             let x = min(w - 1, max(0, Int(fx * Double(w))))
-            let y = min(h - 1, max(0, Int((1 - fy) * Double(h))))
+            let y = min(h - 1, max(0, Int(fy * Double(h))))
             let i = (y * w + x) * 4
             return (Double(buf[i]) / 255, Double(buf[i + 1]) / 255,
                     Double(buf[i + 2]) / 255)
