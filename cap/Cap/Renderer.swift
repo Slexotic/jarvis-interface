@@ -858,8 +858,19 @@ final class CapRenderer {
             rotation += tr.rotation; opacity *= tr.opacity
         }
 
+        // Invisible or fully off-canvas overlays still cost a
+        // full-canvas bitmap each (~33MB at 4K, all retained in
+        // the lazy CI graph until the frame renders).
+        guard opacity > 0.001 else { return nil }
         let size = canvas.size
         let unit = size.width / 1080
+        let centerX = kf.x + dx, centerY = kf.y - dy
+        let radius: Double = (o.kind == .text || o.kind == .caption)
+            ? 0.95 * scaleFactor
+            : o.fontSize * 1.3 * scaleFactor / 1080 + 0.05
+        guard centerX + radius >= 0, centerX - radius <= 1,
+              centerY + radius >= 0, centerY - radius <= 1
+        else { return nil }
         let renderer = Self.pixelRenderer(size: size)
         let ui = renderer.image { ctx in
             let cg = ctx.cgContext
@@ -887,7 +898,10 @@ final class CapRenderer {
                     // symbol name no longer exists.
                     let side = CGFloat(o.fontSize * 1.8) * unit
                     let config = UIImage.SymbolConfiguration(
-                        pointSize: max(8, side))
+                        // Bitmap must match on-canvas pixels: at
+                        // scale 3-5 the unscaled symbol was
+                        // magnified by the CTM and went blurry.
+                        pointSize: min(max(8, side * CGFloat(scaleFactor)), 2048))
                     let symbol = (UIImage(systemName: o.symbol,
                                           withConfiguration: config)
                         ?? UIImage(systemName: "star.fill",
@@ -945,7 +959,8 @@ final class CapRenderer {
                             .font: Self.font(name: o.fontName, size: fontSize),
                             .foregroundColor: Self.color(o.colorHex),
                             .paragraphStyle: paragraph,
-                            .kern: joining ? 0 : o.letterSpacing * Double(unit),
+                            .kern: joining ? 0 : o.letterSpacing * Double(fontSize)
+                                / max(1, o.fontSize),
                         ]
                         if o.strokeWidth > 0 {
                             a[.strokeColor] = Self.color(o.strokeHex)
@@ -958,9 +973,11 @@ final class CapRenderer {
                             let shadow = NSShadow()
                             shadow.shadowColor = UIColor.black
                                 .withAlphaComponent(0.55)
+                            let shrink = fontSize
+                                / max(1, CGFloat(o.fontSize) * unit)
                             shadow.shadowOffset = CGSize(width: 0,
-                                                         height: 4 * unit)
-                            shadow.shadowBlurRadius = 8 * unit
+                                                         height: 4 * unit * shrink)
+                            shadow.shadowBlurRadius = 8 * unit * shrink
                             a[.shadow] = shadow
                         }
                         return a
@@ -975,7 +992,11 @@ final class CapRenderer {
                             with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
                             options: [.usesLineFragmentOrigin, .usesFontLeading],
                             attributes: attrs(fontSize: fontSize), context: nil)
-                        if bounds.height <= maxHeight || fontSize <= 10 { break }
+                        // Floor scales with unit: an absolute 10px floor
+                        // stopped preview (unit 0.35) shrinking long
+                        // text that export fitted — preview != export.
+                        if bounds.height <= maxHeight
+                            || fontSize <= 10 * unit { break }
                         fontSize *= max(0.5, maxHeight / bounds.height)
                     }
                     let drawRect = CGRect(x: -bounds.width / 2,
@@ -984,10 +1005,13 @@ final class CapRenderer {
                                           height: bounds.height)
                     if let bg = o.backgroundHex {
                         Self.color(bg).withAlphaComponent(0.75).setFill()
+                        let shrink = fontSize
+                            / max(1, CGFloat(o.fontSize) * unit)
                         UIBezierPath(
-                            roundedRect: drawRect.insetBy(dx: -18 * unit,
-                                                          dy: -10 * unit),
-                            cornerRadius: 16 * unit).fill()
+                            roundedRect: drawRect.insetBy(
+                                dx: -18 * unit * shrink,
+                                dy: -10 * unit * shrink),
+                            cornerRadius: 16 * unit * shrink).fill()
                     }
                     if o.karaoke {
                         // Same font/wrap/layout as normal text: draw

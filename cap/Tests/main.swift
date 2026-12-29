@@ -704,5 +704,49 @@ check("export missing frames fail",
       && !exportFramesFailed(total: 300, appended: 297)
       && exportFramesFailed(total: 300, appended: 200)
       && exportFramesFailed(total: 0, appended: 0))
+// Home quick actions / recorder / preview tap (cycle 21).
+check("overlay style tool routing",
+      overlayStyleToolName(.sticker) == "Stickers"
+      && overlayStyleToolName(.shape) == "Stickers"
+      && overlayStyleToolName(.text) == "Text"
+      && overlayStyleToolName(.caption) == "Text")
+check("recording elapsed text",
+      recordingElapsedText(0) == "0:00"
+      && recordingElapsedText(7.9) == "0:07"
+      && recordingElapsedText(65) == "1:05"
+      && recordingElapsedText(-3) == "0:00"
+      && recordingElapsedText(.infinity) == "0:00")
+check("normalized rotation",
+      normalizedRotation(720) == 0
+      && normalizedRotation(270) == -90
+      && normalizedRotation(-270) == 90
+      && normalizedRotation(45) == 45
+      && normalizedRotation(.nan) == 0)
+var rotProject = CapProject()
+var rotClip = Clip(fileName: "r.mp4", name: "r", isImage: false,
+                   sourceDuration: 4)
+rotClip.rotation = 450
+rotClip.keyframes = [Keyframe(time: 0, x: 0.5, y: 0.5, scale: 1,
+                              rotation: -450, opacity: 1)]
+rotProject.clips = [rotClip]
+var rotOverlay = Overlay(kind: .text, text: "hi")
+rotOverlay.rotation = 540
+rotOverlay.letterSpacing = 999
+rotProject.overlays = [rotOverlay]
+rotProject.sanitize()
+check("sanitize rotation + letter spacing",
+      rotProject.clips[0].rotation == 90
+      && rotProject.clips[0].keyframes[0].rotation == -90
+      && rotProject.overlays[0].rotation == 180
+      && rotProject.overlays[0].letterSpacing == 30)
+var capProject2 = CapProject()
+capProject2.overlays = (0..<300).map { _ in
+    var o = Overlay(kind: .text, text: String(repeating: "x", count: 5000))
+    return o
+}
+capProject2.sanitize()
+check("sanitize overlay count + text caps",
+      capProject2.overlays.count == 256
+      && capProject2.overlays[0].text.count == 1000)
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

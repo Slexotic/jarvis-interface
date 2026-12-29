@@ -285,6 +285,9 @@ struct AudioSheet: View {
     @EnvironmentObject var store: CapStore
     var onImportFiles: () -> Void
     @StateObject private var recorder = VoiceRecorder()
+    /// Playhead when recording STARTED. Capturing it at stop put
+    /// the take wherever the playhead had wandered to meanwhile.
+    @State private var recordingStartAt = 0.0
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Button { onImportFiles() } label: {
@@ -371,21 +374,19 @@ struct AudioSheet: View {
             Text("Voiceover").font(.headline)
             Button {
                 if recorder.isRecording {
-                    let startAt = store.playhead
+                    let startAt = recordingStartAt
+                    let elapsed = recorder.elapsed
                     recorder.stop { url in
-                        guard let url, let stored = try? store.copyIntoMedia(url) else {
-                            store.status = "Recording could not be saved"; return
-                        }
-                        Task { await store.setMusic(fileName: stored,
-                                                    name: "Voiceover", voice: true,
-                                                    start: startAt,
-                                                    stackIfOccupied: true) }
+                        saveTake(url, startAt: startAt, elapsed: elapsed)
                     }
                 } else {
+                    recordingStartAt = store.playhead
                     recorder.start()
                 }
             } label: {
-                Label(recorder.isRecording ? "Stop recording" : "Record voiceover",
+                Label(recorder.isRecording
+                      ? "Stop recording \(recordingElapsedText(recorder.elapsed))"
+                      : "Record voiceover",
                       systemImage: recorder.isRecording ? "stop.circle.fill" : "mic.fill")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(recorder.isRecording ? Color.red : CapTheme.panelLight)
@@ -409,15 +410,45 @@ struct AudioSheet: View {
         .onDisappear {
             // Swiping the sheet away mid-take used to lose it.
             if recorder.isRecording {
-                let startAt = store.playhead
+                let startAt = recordingStartAt
+                let elapsed = recorder.elapsed
                 recorder.stop { url in
-                    guard let url,
-                          let stored = try? store.copyIntoMedia(url) else { return }
-                    Task { await store.setMusic(fileName: stored,
-                                                name: "Voiceover", voice: true,
-                                                start: startAt,
-                                                stackIfOccupied: true) }
+                    saveTake(url, startAt: startAt, elapsed: elapsed)
                 }
+            } else {
+                // Permission prompt still up / start in flight: do
+                // not begin recording into a dismissed sheet with
+                // no stop button on screen.
+                recorder.cancelPendingStart()
+            }
+        }
+    }
+    /// Shared stop/dismiss take handling: too-short taps became
+    /// inaudible ghost tracks, rejected copies orphaned in media/,
+    /// dismiss-path failures were silent, and a take running past
+    /// the project end truncated with no word.
+    private func saveTake(_ url: URL?, startAt: Double, elapsed: Double) {
+        guard let url else {
+            store.status = "Recording could not be saved"; return
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard elapsed >= 0.3 else {
+            store.status = "Recording too short — not saved"; return
+        }
+        guard let stored = try? store.copyIntoMedia(url) else {
+            store.status = "Recording could not be saved"; return
+        }
+        Task {
+            let ok = await store.setMusic(fileName: stored,
+                                          name: "Voiceover", voice: true,
+                                          start: startAt,
+                                          stackIfOccupied: true)
+            if !ok {
+                try? FileManager.default.removeItem(
+                    at: store.mediaURL(stored))
+            } else if store.project.duration > 0,
+                      startAt + elapsed > store.project.duration + 0.5 {
+                store.status = "Voiceover added — only the part inside the project plays"
             }
         }
     }
@@ -565,19 +596,28 @@ enum SFXSynth {
 }
 
 @MainActor
-final class VoiceRecorder: ObservableObject {
+final class VoiceRecorder: NSObject, ObservableObject,
+                           AVAudioRecorderDelegate {
     @Published var isRecording = false
+    @Published var elapsed = 0.0
     var onError: (String) -> Void = { _ in }
     private var recorder: AVAudioRecorder?
     private var url: URL?
     private var starting = false
+    private var startGeneration = 0
+    private var timer: Timer?
     func start() {
         guard !isRecording, !starting else { return }
         starting = true
+        startGeneration += 1
+        let generation = startGeneration
         AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
                 self.starting = false
+                // Sheet dismissed while the permission prompt was
+                // up: beginning now records with no stop UI.
+                guard generation == self.startGeneration else { return }
                 guard granted else {
                     self.onError("Microphone access denied — allow it in Settings")
                     return
@@ -585,6 +625,17 @@ final class VoiceRecorder: ObservableObject {
                 self.begin()
             }
         }
+    }
+    /// Invalidate a start still waiting on permission.
+    func cancelPendingStart() {
+        startGeneration += 1
+        starting = false
+    }
+    private func restorePlaybackSession() {
+        // Leaving playAndRecord sent preview audio to the earpiece.
+        try? AVAudioSession.sharedInstance().setCategory(.playback,
+                                                         options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
     }
     private func begin() {
         guard !isRecording else { return }
@@ -594,6 +645,7 @@ final class VoiceRecorder: ObservableObject {
                                     options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true)
         } catch {
+            restorePlaybackSession()
             onError("Recording could not start: \(error.localizedDescription)")
             return
         }
@@ -606,22 +658,48 @@ final class VoiceRecorder: ObservableObject {
         ]
         do {
             let rec = try AVAudioRecorder(url: file, settings: settings)
+            rec.delegate = self
             guard rec.record() else {
+                restorePlaybackSession()
                 onError("Recording could not start"); return
             }
-            recorder = rec; url = file; isRecording = true
+            recorder = rec; url = file; isRecording = true; elapsed = 0
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.25,
+                                         repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let rec = self.recorder else { return }
+                    self.elapsed = rec.currentTime
+                }
+            }
         } catch {
+            restorePlaybackSession()
             onError("Recording could not start: \(error.localizedDescription)")
         }
     }
     func stop(completion: @escaping (URL?) -> Void) {
-        recorder?.stop(); recorder = nil; isRecording = false
-        // Restore playback routing: leaving playAndRecord sent
-        // preview audio to the earpiece receiver.
-        try? AVAudioSession.sharedInstance().setCategory(.playback,
-                                                         options: .mixWithOthers)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        completion(url)
+        // A second stop must not hand back the previous take's
+        // file again (duplicate voiceover from one recording).
+        guard isRecording, let recorder else { completion(nil); return }
+        recorder.stop()
+        self.recorder = nil; isRecording = false
+        timer?.invalidate(); timer = nil; elapsed = 0
+        restorePlaybackSession()
+        let finished = url
+        url = nil
+        completion(finished)
+    }
+    nonisolated func audioRecorderEncodeErrorDidOccur(
+        _ recorder: AVAudioRecorder, error: Error?) {
+        Task { @MainActor in
+            // Without this the button stayed on "Stop recording"
+            // for a take that had already died (e.g. interruption).
+            self.recorder = nil; self.isRecording = false
+            self.timer?.invalidate(); self.timer = nil; self.elapsed = 0
+            self.url = nil
+            self.restorePlaybackSession()
+            self.onError("Recording stopped unexpectedly — take not saved")
+        }
     }
 }
 struct OverlayPositionSliders: View {
@@ -1406,14 +1484,7 @@ struct CaptionsSheet: View {
             }
             .buttonStyle(.bordered).tint(CapTheme.accent)
             Button("Restyle all captions (highlight)") {
-                store.pushUndo()
-                for i in store.project.overlays.indices
-                where store.project.overlays[i].kind == .caption {
-                    store.project.overlays[i].backgroundHex = "#FFEB3B"
-                    store.project.overlays[i].colorHex = "#000000"
-                    store.project.overlays[i].fontName = "Heavy"
-                }
-                store.save(); store.status = "Captions restyled"
+                store.restyleAllCaptions()
             }
             .buttonStyle(.bordered).tint(CapTheme.accent)
             Button("Delete all captions", role: .destructive) {

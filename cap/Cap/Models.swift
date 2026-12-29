@@ -80,6 +80,32 @@ func projectNameMatches(_ name: String, query: String) -> Bool {
                                         .diacriticInsensitive]) != nil
 }
 
+/// Which editor tool styles an overlay kind. Preview tap-to-open
+/// sent stickers/shapes to the Text tool, where their controls
+/// do not exist; the timeline tap already routed correctly.
+func overlayStyleToolName(_ kind: OverlayKind) -> String {
+    switch kind {
+    case .sticker, .shape: return "Stickers"
+    case .text, .caption: return "Text"
+    }
+}
+
+/// Voiceover elapsed label ("0:07"); hostile/negative input clamps.
+func recordingElapsedText(_ seconds: Double) -> String {
+    let total = Int(min(max(seconds.isFinite ? seconds : 0, 0), 359999))
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+/// Normalize a rotation to -180...180 without snapping (sanitize:
+/// a hand-edited 720 left the rotation slider out of range).
+func normalizedRotation(_ degrees: Double) -> Double {
+    guard degrees.isFinite else { return 0 }
+    var d = degrees.truncatingRemainder(dividingBy: 360)
+    if d > 180 { d -= 360 }
+    if d < -180 { d += 360 }
+    return d
+}
+
 /// Copy of an overlay for Duplicate: new identity, placed right
 /// after the original on the timeline (clamped inside the project
 /// so the copy is never born past the end, invisible).
@@ -1238,6 +1264,7 @@ extension CapProject {
             clip.animationDuration = min(max(clip.animationDuration, 0.1), 2)
             clip.volume = min(max(clip.volume, 0), 1.5)
             clip.opacity = min(max(clip.opacity, 0), 1)
+            clip.rotation = normalizedRotation(clip.rotation)
             clip.scale = min(max(clip.scale, 0.05), 10)
             // Effect/filter values feed blur radii and cube math: a
             // hand-edited 100 would hang the renderer, not just look odd.
@@ -1266,13 +1293,21 @@ extension CapProject {
         }
         for i in clips.indices { clean(&clips[i]) }
         for i in overlayClips.indices { clean(&overlayClips[i]) }
+        // A pasted mega-string / runaway overlay count made every
+        // preview+export frame pay full text layout per overlay.
+        if overlays.count > 256 { overlays = Array(overlays.prefix(256)) }
         for i in overlays.indices {
+            if overlays[i].text.count > 1000 {
+                overlays[i].text = String(overlays[i].text.prefix(1000))
+            }
             overlays[i].duration = max(0.1, overlays[i].duration)
             overlays[i].start = max(0, overlays[i].start)
             overlays[i].opacity = min(max(overlays[i].opacity, 0), 1)
             overlays[i].animationDuration = min(
                 max(overlays[i].animationDuration, 0.1), 2)
             overlays[i].scale = min(max(overlays[i].scale, 0.05), 10)
+            overlays[i].rotation = normalizedRotation(overlays[i].rotation)
+            overlays[i].letterSpacing = min(max(overlays[i].letterSpacing, 0), 30)
             overlays[i].x = min(max(overlays[i].x, -1), 2)
             overlays[i].y = min(max(overlays[i].y, -1), 2)
             overlays[i].fontSize = min(max(overlays[i].fontSize, 8), 400)
@@ -1302,6 +1337,7 @@ extension CapProject {
             for i in kfs.indices {
                 kfs[i].time = max(0, kfs[i].time)
                 kfs[i].scale = min(max(kfs[i].scale, 0.05), 10)
+                kfs[i].rotation = normalizedRotation(kfs[i].rotation)
                 kfs[i].opacity = min(max(kfs[i].opacity, 0), 1)
                 kfs[i].x = min(max(kfs[i].x, -1), 2)
                 kfs[i].y = min(max(kfs[i].y, -1), 2)

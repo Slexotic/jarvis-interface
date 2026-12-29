@@ -740,6 +740,27 @@ final class CapStore: ObservableObject {
         }
         save(); status = on ? "Karaoke captions on" : "Karaoke captions off"
     }
+    /// Highlight-restyle every caption. With none (or all already
+    /// styled) this used to push an undo snapshot, clear redo and
+    /// still report "Captions restyled".
+    func restyleAllCaptions() {
+        let captions = project.overlays.filter { $0.kind == .caption }
+        guard !captions.isEmpty else {
+            status = "No captions to restyle"; return
+        }
+        guard captions.contains(where: {
+            $0.backgroundHex != "#FFEB3B" || $0.colorHex != "#000000"
+                || $0.fontName != "Heavy"
+        }) else { status = "Captions already highlighted"; return }
+        pushUndo()
+        for i in project.overlays.indices
+        where project.overlays[i].kind == .caption {
+            project.overlays[i].backgroundHex = "#FFEB3B"
+            project.overlays[i].colorHex = "#000000"
+            project.overlays[i].fontName = "Heavy"
+        }
+        save(); status = "Captions restyled"
+    }
     func deleteAllCaptions() {
         guard project.overlays.contains(where: { $0.kind == .caption }) else {
             status = "No captions to delete"; return

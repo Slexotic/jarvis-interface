@@ -28,6 +28,7 @@ struct RootView: View {
     @State private var inEditor = false
     @State private var tab = 0
     @State private var initialTool: CapTool? = nil
+    @State private var initialImportPhotos = false
     @State private var searchText = ""
     @State private var searching = false
     // Rename target: nil = closed, "" fileName = current project.
@@ -37,8 +38,10 @@ struct RootView: View {
     var body: some View {
         Group {
             if inEditor {
-                EditorView(onClose: { inEditor = false; initialTool = nil },
-                           initialTool: initialTool)
+                EditorView(onClose: { inEditor = false; initialTool = nil
+                                      initialImportPhotos = false },
+                           initialTool: initialTool,
+                           initialImportPhotos: initialImportPhotos)
             } else {
                 home
             }
@@ -180,7 +183,17 @@ struct RootView: View {
 
     private var quickActions: some View {
         HStack(spacing: 10) {
-            quickAction("photo.on.rectangle", "Photo editor", tool: .overlay)
+            // Photo editor starts a photo project: new project +
+            // picker importing as a MAIN clip. It used to open the
+            // Overlay tool on the current project, so the photo
+            // landed as a PiP over nothing (duration 0, unexportable).
+            quickAction("photo.on.rectangle", "Photo editor") {
+                guard store.newProject() else { return }
+                initialTool = nil
+                initialImportPhotos = true
+                store.status = "Pick a photo or video to edit"
+                inEditor = true
+            }
             quickAction("wand.and.stars", "Auto captions", tool: .captions)
             quickAction("textformat", "Text templates", tool: .text)
             quickAction("music.note", "Sounds", tool: .audio)
@@ -188,7 +201,25 @@ struct RootView: View {
     }
     private func quickAction(_ icon: String, _ title: String,
                              tool: CapTool) -> some View {
-        Button { initialTool = tool; inEditor = true } label: {
+        quickAction(icon, title) {
+            // Captions/text/sounds need a main clip to land on:
+            // with none, project duration is 0 and export is
+            // blocked, so route to adding a clip first instead of
+            // stranding the user in a tool that cannot finish.
+            if store.project.clips.isEmpty {
+                // No tool sheet: the editor's empty state has the
+                // Add video/photo buttons (Edit sheet has none).
+                initialTool = nil
+                store.status = "Add a clip first — then \(title)"
+            } else {
+                initialTool = tool
+            }
+            inEditor = true
+        }
+    }
+    private func quickAction(_ icon: String, _ title: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: icon).font(.system(size: 22))
                     .foregroundColor(CapTheme.accent)

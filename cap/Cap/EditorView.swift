@@ -50,6 +50,10 @@ struct EditorView: View {
     @EnvironmentObject var store: CapStore
     var onClose: () -> Void
     var initialTool: CapTool? = nil
+    /// Home "Photo editor": open the picker for a MAIN clip on entry
+    /// (importing it as an overlay left a PiP with no base clip,
+    /// zero project duration and no way to export).
+    var initialImportPhotos = false
     @StateObject private var exporter = CapExporter()
     @State private var activeTool: CapTool? = nil
     @State private var showExport = false
@@ -88,6 +92,10 @@ struct EditorView: View {
         .onAppear {
             renderPreview()
             if let initialTool { activeTool = initialTool }
+            if initialImportPhotos {
+                importAsOverlay = false
+                showPhotoPicker = true
+            }
         }
         .onChange(of: store.project) { _ in renderPreview() }
         .onChange(of: store.playhead) { _ in if !isPlaying { renderPreview() } }
@@ -421,8 +429,12 @@ struct EditorView: View {
                                     || (store.selectedClipID != nil
                                         && hit == .clip(store.selectedClipID!))
                                 if already {
-                                    activeTool = store.selectedOverlay != nil
-                                        ? .text : .edit
+                                    // Stickers/shapes style in Stickers,
+                                    // not Text (their controls aren't there).
+                                    activeTool = store.selectedOverlay.map {
+                                        overlayStyleToolName($0.kind) == "Stickers"
+                                            ? CapTool.stickers : CapTool.text
+                                    } ?? .edit
                                 } else {
                                     previewSelect(hit)
                                 }
@@ -1198,7 +1210,10 @@ struct EditorView: View {
             HStack(spacing: 2) {
                 ForEach(CapTool.allCases) { tool in
                     Button {
-                        if tool == .project || tool == .ai { pause() }
+                        // Audio too: recording over playing preview bleeds
+                        // speaker audio into the mic and moves the
+                        // playhead away from the take's start.
+                        if tool == .project || tool == .ai || tool == .audio { pause() }
                         activeTool = tool
                     } label: {
                         VStack(spacing: 5) {
