@@ -131,14 +131,59 @@ func duplicatedProjectName(_ raw: String) -> String {
     return trimmed + suffix
 }
 
-/// Which editor tool styles an overlay kind. Preview tap-to-open
-/// sent stickers/shapes to the Text tool, where their controls
-/// do not exist; the timeline tap already routed correctly.
+/// Which editor tool styles an overlay kind. Preview and timeline
+/// tap-to-open both route through here: stickers/shapes style in
+/// Stickers, where their controls live (cycle 28: the timeline
+/// tap still sent shapes to Text).
 func overlayStyleToolName(_ kind: OverlayKind) -> String {
     switch kind {
     case .sticker, .shape: return "Stickers"
     case .text, .caption: return "Text"
     }
+}
+
+/// Timeline row label/icon for an overlay. Shapes carry their
+/// kind in `symbol` and default `text` ("Text"), so the row used
+/// to read "Text" with a smiley icon; stickers showed the raw SF
+/// Symbol name. Blank text/caption falls back to its kind name.
+func overlayTimelineLabel(_ overlay: Overlay) -> String {
+    switch overlay.kind {
+    case .shape:
+        return overlay.symbol.isEmpty ? "Shape"
+            : overlay.symbol.prefix(1).uppercased()
+                + overlay.symbol.dropFirst()
+    case .sticker:
+        return "Sticker"
+    case .text, .caption:
+        let trimmed = overlay.text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            ? (overlay.kind == .caption ? "Caption" : "Text")
+            : trimmed
+    }
+}
+func overlayTimelineIcon(_ overlay: Overlay) -> String {
+    switch overlay.kind {
+    case .text: return "textformat"
+    case .caption: return "captions.bubble"
+    case .sticker: return "face.smiling"
+    case .shape:
+        switch overlay.symbol {
+        case "ellipse": return "circle"
+        case "triangle": return "triangle"
+        case "line": return "line.diagonal"
+        default: return "rectangle"
+        }
+    }
+}
+
+/// Transport clock ("1:05.3"); hostile/negative input clamps to
+/// zero instead of rendering "-1:-5.-3" or trapping on infinity.
+func transportTimeText(_ seconds: Double) -> String {
+    let clamped = min(max(seconds.isFinite ? seconds : 0, 0), 359999.9)
+    let total = Int(clamped * 10)
+    return String(format: "%d:%02d.%d",
+                  total / 600, (total / 10) % 60, total % 10)
 }
 
 /// Whether opening a tool must pause playback first. Tools that

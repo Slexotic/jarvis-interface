@@ -876,5 +876,26 @@ check("overlay crop off-canvas nil",
       && overlayCropRect(centerX: 540, centerY: 960, halfW: 0,
                          halfH: 50, rotationDegrees: 0, scale: 1,
                          canvasW: 1080, canvasH: 1920) == nil)
+// Editor toolbar/timeline audit (cycle 28): shape rows read
+// "Text" with a smiley, stickers showed raw symbol names, the
+// transport clock trapped/mangled hostile values.
+check("overlay timeline labels",
+      overlayTimelineLabel(Overlay(kind: .shape, symbol: "ellipse")) == "Ellipse"
+      && overlayTimelineLabel(Overlay(kind: .shape, symbol: "")) == "Shape"
+      && overlayTimelineLabel(Overlay(kind: .sticker, symbol: "star.fill")) == "Sticker"
+      && overlayTimelineLabel(Overlay(kind: .text, text: "  Hi ")) == "Hi"
+      && overlayTimelineLabel(Overlay(kind: .text, text: "  ")) == "Text"
+      && overlayTimelineLabel(Overlay(kind: .caption, text: "")) == "Caption")
+check("overlay timeline icons",
+      overlayTimelineIcon(Overlay(kind: .shape, symbol: "triangle")) == "triangle"
+      && overlayTimelineIcon(Overlay(kind: .shape, symbol: "bogus")) == "rectangle"
+      && overlayTimelineIcon(Overlay(kind: .caption)) == "captions.bubble"
+      && overlayTimelineIcon(Overlay(kind: .text)) == "textformat")
+check("transport time text",
+      transportTimeText(0) == "0:00.0"
+      && transportTimeText(65.34) == "1:05.3"
+      && transportTimeText(-3) == "0:00.0"
+      && transportTimeText(.infinity) == "0:00.0"
+      && transportTimeText(.nan) == "0:00.0")
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

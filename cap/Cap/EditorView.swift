@@ -91,13 +91,28 @@ struct EditorView: View {
         }
         .onAppear {
             renderPreview()
-            if let initialTool { activeTool = initialTool }
+            if let initialTool { openTool(initialTool) }
             if initialImportPhotos {
                 importAsOverlay = false
                 showPhotoPicker = true
             }
         }
-        .onChange(of: store.project) { _ in renderPreview() }
+        .onChange(of: store.project) { project in
+            // A deleted music/voice/extra track left its selection
+            // behind, so the next track added there was born
+            // selected (drag/trim armed without a tap).
+            if selectedAudioVoice == false, project.music == nil {
+                selectedAudioVoice = nil
+            }
+            if selectedAudioVoice == true, project.voice == nil {
+                selectedAudioVoice = nil
+            }
+            if let id = selectedAudioClipID,
+               !project.audioClips.contains(where: { $0.id == id }) {
+                selectedAudioClipID = nil
+            }
+            renderPreview()
+        }
         .onChange(of: store.playhead) { _ in if !isPlaying { renderPreview() } }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
                       maxSelectionCount: 20, matching: .any(of: [.videos, .images]))
@@ -162,12 +177,16 @@ struct EditorView: View {
             Button { pause(); store.save(); onClose() } label: {
                 Image(systemName: "chevron.left").font(.headline)
             }
+            .accessibilityLabel("Back to projects")
             Button { pause(); store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo).opacity(store.canUndo ? 1 : 0.35)
+                .accessibilityLabel("Undo")
             Button { pause(); store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                 .disabled(!store.canRedo).opacity(store.canRedo ? 1 : 0.35)
+                .accessibilityLabel("Redo")
             VStack(alignment: .leading, spacing: 0) {
                 Text(store.project.name).font(.subheadline.bold()).lineLimit(1)
+                    .truncationMode(.tail)
                 Text("\(store.project.ratio.rawValue) · \(store.project.fps)fps · FREE")
                     .font(.caption2).foregroundColor(CapTheme.textDim)
             }
@@ -506,26 +525,31 @@ struct EditorView: View {
 
     private var transport: some View {
         HStack(spacing: 16) {
-            Text(timeText(store.playhead)).font(.caption.monospacedDigit())
+            Text(transportTimeText(store.playhead)).font(.caption.monospacedDigit())
             Button { seek(0) } label: { Image(systemName: "backward.end.fill") }
+                .accessibilityLabel("Go to start")
             Button { step(-1) } label: { Image(systemName: "backward.frame.fill") }
+                .accessibilityLabel("Previous frame")
             Button { togglePlay() } label: {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 30))
             }
+            .accessibilityLabel(isPlaying ? "Pause" : "Play")
             Button { step(1) } label: { Image(systemName: "forward.frame.fill") }
+                .accessibilityLabel("Next frame")
+            Button { seek(store.project.duration) } label: {
+                Image(systemName: "forward.end.fill")
+            }
+            .accessibilityLabel("Go to end")
             Button {
                 store.addBeat()
             } label: { Image(systemName: "metronome") }
+            .accessibilityLabel("Add beat marker")
             Spacer()
-            Text(timeText(store.project.duration))
+            Text(transportTimeText(store.project.duration))
                 .font(.caption.monospacedDigit()).foregroundColor(CapTheme.textDim)
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
-    }
-    private func timeText(_ t: Double) -> String {
-        let total = Int(t * 10)
-        return String(format: "%d:%02d.%d", total / 600, (total / 10) % 60, total % 10)
     }
     private func step(_ direction: Int) {
         seek(store.playhead + Double(direction) / Double(max(1, store.project.fps)))
@@ -610,6 +634,10 @@ struct EditorView: View {
             .gesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { value in
+                        // Pinch-zoom runs simultaneously; its drag
+                        // translation used to scrub the playhead
+                        // while zooming.
+                        guard zoomOrigin == nil else { return }
                         if dragOrigin == nil {
                             pause()
                             dragOrigin = store.playhead
@@ -639,6 +667,8 @@ struct EditorView: View {
                 .background(Color.white.opacity(0.14))
                 .clipShape(Circle()).foregroundColor(.white)
         }
+        .accessibilityLabel(icon.hasPrefix("minus")
+                            ? "Zoom timeline out" : "Zoom timeline in")
     }
 
     private var ruler: some View {
@@ -921,10 +951,9 @@ struct EditorView: View {
                     id: \.element.id) { i, overlay in
                 let selected = store.selectedOverlayID == overlay.id
                 HStack(spacing: 3) {
-                    Image(systemName: overlay.kind == .text || overlay.kind == .caption
-                          ? "textformat" : "face.smiling")
+                    Image(systemName: overlayTimelineIcon(overlay))
                         .font(.system(size: 9))
-                    Text(overlay.kind == .sticker ? overlay.symbol : overlay.text)
+                    Text(overlayTimelineLabel(overlay))
                         .font(.system(size: 10)).lineLimit(1)
                 }
                 .padding(.horizontal, 6)
@@ -959,7 +988,8 @@ struct EditorView: View {
                 .zIndex(selected ? 2 : 0)
                 .onTapGesture {
                     if selected {
-                        openTool(overlay.kind == .sticker ? .stickers : .text)
+                        openTool(overlayStyleToolName(overlay.kind) == "Stickers"
+                                 ? .stickers : .text)
                     } else {
                         store.selectedOverlayID = overlay.id
                         store.selectedClipID = nil
@@ -1230,6 +1260,7 @@ struct EditorView: View {
                         .frame(width: 58).padding(.vertical, 10)
                         .foregroundColor(.white)
                     }
+                    .accessibilityLabel(tool.rawValue)
                 }
             }
             .padding(.horizontal, 8)
