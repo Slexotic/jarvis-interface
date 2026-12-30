@@ -822,11 +822,11 @@ check("clear keyframes bakes overlay transform",
       kf22Overlay.keyframes.isEmpty && kf22Overlay.x == 0.9
       && kf22Overlay.y == 0.3 && kf22Overlay.rotation == 45)
 check("playhead-writing tools pause playback",
-      ["Edit", "Audio", "Text", "Animation", "Speed", "Keyframe",
-       "Captions", "Stickers", "AI tools", "Project"]
+      ["Edit", "Audio", "Text", "Overlay", "Animation", "Speed",
+       "Keyframe", "Captions", "Stickers", "AI tools", "Project"]
         .allSatisfy(capToolPausesPlayback))
 check("live-preview tools keep playing",
-      ["Overlay", "Effects", "Filters", "Adjust", "Canvas", "Bogus"]
+      ["Effects", "Filters", "Adjust", "Canvas", "Bogus"]
         .allSatisfy { !capToolPausesPlayback($0) })
 // Project names: rename fields / saved files cannot inject a
 // multi-line mega-string into the home row, and duplicating a
@@ -897,5 +897,47 @@ check("transport time text",
       && transportTimeText(-3) == "0:00.0"
       && transportTimeText(.infinity) == "0:00.0"
       && transportTimeText(.nan) == "0:00.0")
+// Sheets selected-state audit (cycle 29): style chips never
+// highlighted, effect/filter picks at intensity 0 were invisible.
+let neonStyle = TextStylePreset.all.first { $0.name == "Neon" }!
+var styledText = Overlay(kind: .text)
+styledText.fontName = neonStyle.fontName
+styledText.colorHex = neonStyle.colorHex.lowercased()
+styledText.strokeHex = neonStyle.strokeHex
+styledText.strokeWidth = neonStyle.strokeWidth
+styledText.backgroundHex = neonStyle.backgroundHex
+styledText.animationIn = neonStyle.animationIn
+check("text style match exact + lowercase hex",
+      textStyleMatches(neonStyle, styledText))
+styledText.strokeWidth += 1
+check("text style match rejects tweaked stroke",
+      !textStyleMatches(neonStyle, styledText))
+styledText.strokeWidth = neonStyle.strokeWidth
+styledText.kind = .sticker
+check("text style match rejects sticker kind",
+      !textStyleMatches(neonStyle, styledText))
+check("picked amount invisible only when picked at zero",
+      pickedAmountIsInvisible(isNone: false, amount: 0)
+      && !pickedAmountIsInvisible(isNone: true, amount: 0)
+      && !pickedAmountIsInvisible(isNone: false, amount: 0.5)
+      && pickedAmountIsInvisible(isNone: false, amount: .nan))
+check("restored pick amount",
+      restoredPickAmount(current: 0, fallback: 0.7) == 0.7
+      && restoredPickAmount(current: 0.3, fallback: 0.7) == 0.3
+      && restoredPickAmount(current: .nan, fallback: 1) == 1)
+// Timeline vertical scroll + batch import audit (cycle 31):
+// many lanes overflowed past the tool row unreachable.
+check("timeline height minimal project",
+      timelineContentHeight(overlayLanes: 1, hasMusic: false,
+                            hasVoice: false, extraAudioLanes: 0)
+        == 6 + 22 + 62 + 28 + 28 + 18)
+check("timeline height grows with lanes",
+      timelineContentHeight(overlayLanes: 6, hasMusic: true,
+                            hasVoice: true, extraAudioLanes: 3)
+        == 6 + 22 + 62 + 6 * 28 + (26 + 26 + 90 + 8) + 18
+      && timelineContentHeight(overlayLanes: 0, hasMusic: false,
+                               hasVoice: false, extraAudioLanes: 0)
+        == timelineContentHeight(overlayLanes: 1, hasMusic: false,
+                                 hasVoice: false, extraAudioLanes: 0))
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

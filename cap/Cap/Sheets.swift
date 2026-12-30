@@ -14,12 +14,25 @@ struct ToolSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(tool.rawValue).font(.headline)
-                Spacer()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(tool.rawValue).font(.headline)
+                    if let target = targetLabel {
+                        Text(target).font(.caption)
+                            .foregroundColor(CapTheme.textDim)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                }
                 if !store.status.isEmpty {
+                    // Full width and wrapping: squeezed beside the
+                    // title at lineLimit(1), long statuses (split
+                    // parts, voiceover past the end) truncated to
+                    // uselessness.
                     Text(store.status).font(.caption2)
-                        .foregroundColor(CapTheme.accent).lineLimit(1)
+                        .foregroundColor(CapTheme.accent)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -50,6 +63,24 @@ struct ToolSheet: View {
         }
         .background(CapTheme.sheet.ignoresSafeArea())
         .foregroundColor(.white)
+    }
+
+    /// Which clip/overlay this sheet edits, for the tools that act
+    /// on the selection — the sheet covers the timeline, so the
+    /// header is the only place the target is visible.
+    private var targetLabel: String? {
+        switch tool {
+        case .edit, .text, .effects, .filters, .adjust, .animation,
+             .speed, .keyframe, .stickers:
+            break
+        default:
+            return nil
+        }
+        if let clip = store.selectedClip { return "· \(clip.name)" }
+        if let overlay = store.selectedOverlay {
+            return "· \(overlayTimelineLabel(overlay))"
+        }
+        return nil
     }
 }
 
@@ -91,6 +122,7 @@ struct ChipGrid<T: Identifiable>: View where T: Hashable {
 }
 
 struct CapSlider: View {
+    @EnvironmentObject var store: CapStore
     var title: String
     @Binding var value: Double
     var range: ClosedRange<Double>
@@ -98,7 +130,12 @@ struct CapSlider: View {
     var body: some View {
         HStack {
             Text(title).font(.subheadline).frame(width: 108, alignment: .leading)
-            Slider(value: $value, in: range).tint(CapTheme.accent)
+            // One undo entry per drag: sliders previously bypassed
+            // undo entirely and redo overwrote them silently.
+            Slider(value: $value, in: range) { editing in
+                if editing { store.beginContinuousEdit() }
+                else { store.endContinuousEdit() }
+            }.tint(CapTheme.accent)
             Text(String(format: format, value))
                 .font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
         }
@@ -106,11 +143,19 @@ struct CapSlider: View {
 }
 
 struct SelectClipNote: View {
+    @EnvironmentObject var store: CapStore
+    /// "clip" for clip-only tools, "clip or overlay" for Keyframe.
+    var itemNoun = "clip"
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "hand.tap").font(.title2)
-            Text("Tap a clip in the timeline first")
+            // An overlay selection is not "nothing selected": say
+            // what is selected and that this tool needs a clip.
+            Text(store.selectedOverlay != nil && itemNoun == "clip"
+                 ? "Overlay selected — this tool edits clips. Tap a clip in the timeline."
+                 : "Tap a \(itemNoun) in the timeline first")
                 .foregroundColor(CapTheme.textDim)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 30)
     }
@@ -396,14 +441,18 @@ struct AudioSheet: View {
             Divider().background(Color.white.opacity(0.12))
             Text("Beat markers").font(.headline)
             HStack(spacing: 10) {
-                Button("Add beat here") { store.addBeat() }
+                Button("Beat here") { store.addBeat() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
                 Button("Auto-detect beats") { store.autoBeats() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
                 Button("Split clips at beats") { store.splitClipsAtBeats() }
                     .buttonStyle(.bordered).tint(CapTheme.accent)
+                if !store.project.beats.isEmpty {
+                    Button("Clear beats") { store.clearBeats() }
+                        .buttonStyle(.bordered).tint(CapTheme.accent)
+                }
             }
-            Text("\(store.project.beats.count) beats · clips snap in preview transport")
+            Text("\(store.project.beats.count) beats · tap Beat here on a beat to remove it · trims and scrubbing snap to beats")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
         .onAppear { recorder.onError = { store.status = $0 } }
@@ -796,7 +845,11 @@ struct TextSheet: View {
             Text("Text templates / styles").font(.headline)
             ChipGrid(items: TextStylePreset.all, title: { $0.name },
                      icon: { _ in "textformat" },
-                     selected: { _ in false }) { style in
+                     selected: { style in
+                         store.selectedOverlay.map {
+                             textStyleMatches(style, $0)
+                         } ?? false
+                     }) { style in
                 store.applyTextStyle(style)
             }
             if let overlay = store.selectedOverlay,
@@ -1199,8 +1252,19 @@ struct EffectsSheet: View {
                         // looks broken (partial ghost); start full.
                         if effect == .chromaKey || effect == .personCutout {
                             $0.effectAmount = 1
+                        } else if effect != .none {
+                            // Picking a new effect at intensity 0
+                            // (left over from the last one) showed
+                            // a highlighted chip and no effect.
+                            $0.effectAmount = restoredPickAmount(
+                                current: $0.effectAmount, fallback: 0.7)
                         }
                     }
+                }
+                if pickedAmountIsInvisible(isNone: clip.effect == .none,
+                                           amount: clip.effectAmount) {
+                    Text("Intensity is 0 — the effect is invisible. Raise it to see \(clip.effect.rawValue).")
+                        .font(.caption).foregroundColor(CapTheme.textDim)
                 }
                 CapSlider(title: "Intensity", value: Binding(
                     get: { clip.effectAmount },
@@ -1233,7 +1297,18 @@ struct FiltersSheet: View {
                 ChipGrid(items: FilterKind.allCases, title: { $0.rawValue },
                          icon: { _ in "camera.filters" },
                          selected: { clip.filter == $0 }) { filter in
-                    store.updateClipDiscrete { $0.filter = filter }
+                    store.updateClipDiscrete {
+                        $0.filter = filter
+                        if filter != .none {
+                            $0.filterAmount = restoredPickAmount(
+                                current: $0.filterAmount, fallback: 1)
+                        }
+                    }
+                }
+                if pickedAmountIsInvisible(isNone: clip.filter == .none,
+                                           amount: clip.filterAmount) {
+                    Text("Intensity is 0 — the filter is invisible. Raise it to see \(clip.filter.rawValue).")
+                        .font(.caption).foregroundColor(CapTheme.textDim)
                 }
                 CapSlider(title: "Intensity", value: Binding(
                     get: { clip.filterAmount },
@@ -1309,7 +1384,7 @@ struct AnimationSheet: View {
             let current = currentAnimation
             ChipGrid(items: AnimationKind.allCases, title: { $0.rawValue },
                      icon: { _ in "wand.and.stars" },
-                     selected: { current == $0 }) { kind in
+                     selected: { current != nil && current == $0 }) { kind in
                 apply(kind)
             }
             if let duration = currentAnimationDuration {
@@ -1318,13 +1393,17 @@ struct AnimationSheet: View {
                     set: { v in setAnimationDuration(v) }),
                     range: 0.1...2, format: "%.1fs")
             }
-            Text(slot == "Combo"
+            Text(current == nil
+                 ? "Tap a clip or overlay in the timeline first."
+                 : slot == "Combo"
                  ? "Combo loops for the whole clip or overlay."
                  : "Applies to the selected clip or overlay.")
                 .font(.caption).foregroundColor(CapTheme.textDim)
         }
     }
-    private var currentAnimation: AnimationKind {
+    /// Nil with nothing selected: returning .none highlighted the
+    /// None chip as if an animation choice were applied.
+    private var currentAnimation: AnimationKind? {
         if let clip = store.selectedClip {
             switch slot {
             case "Out": return clip.animationOut
@@ -1339,7 +1418,7 @@ struct AnimationSheet: View {
             default: return overlay.animationIn
             }
         }
-        return .none
+        return nil
     }
     private var currentAnimationDuration: Double? {
         if let clip = store.selectedClip { return clip.animationDuration }
@@ -1530,7 +1609,7 @@ struct KeyframeSheet: View {
                                        transformEnabled: inside)
                 Text("Tip: add a keyframe, move the playhead, then change position/scale/rotation/opacity — the sliders write a keyframe at the playhead and Cap animates between them.")
                     .font(.caption).foregroundColor(CapTheme.textDim)
-            } else { SelectClipNote() }
+            } else { SelectClipNote(itemNoun: "clip or overlay") }
         }
     }
 }
@@ -1596,7 +1675,9 @@ struct CaptionsSheet: View {
                 .textFieldStyle(.roundedBorder)
             Button("Add caption at playhead") {
                 let text = manualText.trimmingCharacters(in: .whitespaces)
-                guard !text.isEmpty else { return }
+                guard !text.isEmpty else {
+                    store.status = "Type a caption first"; return
+                }
                 var o = Overlay(kind: .caption, text: text, y: 0.82)
                 o.fontName = "Bold"; o.fontSize = 52
                 o.backgroundHex = "#000000"; o.strokeWidth = 0

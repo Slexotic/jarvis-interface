@@ -48,6 +48,7 @@ struct MovieFile: Transferable {
 
 struct EditorView: View {
     @EnvironmentObject var store: CapStore
+    @Environment(\.scenePhase) private var scenePhase
     var onClose: () -> Void
     var initialTool: CapTool? = nil
     /// Home "Photo editor": open the picker for a MAIN clip on entry
@@ -68,6 +69,7 @@ struct EditorView: View {
     @State private var audioPlayer: AVPlayer? = nil
     @State private var pxPerSecond: Double = 46
     @State private var renderGeneration = 0
+    @State private var importTask: Task<Void, Never>? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -114,11 +116,18 @@ struct EditorView: View {
             renderPreview()
         }
         .onChange(of: store.playhead) { _ in if !isPlaying { renderPreview() } }
+        .onChange(of: scenePhase) { phase in
+            // Wall-clock playhead vs AVPlayer: backgrounding or an
+            // interruption desynced them and isPlaying lied.
+            if phase != .active { pause() }
+        }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
                       maxSelectionCount: 20, matching: .any(of: [.videos, .images]))
         .onChange(of: photoItems) { items in
             guard !items.isEmpty else { return }
-            Task { await importPhotos(items) }
+            let asOverlay = importAsOverlay
+            importAsOverlay = false
+            enqueueImport { await importPhotos(items, asOverlay: asOverlay) }
             photoItems = []
         }
         .fileImporter(isPresented: $showFileImporter,
@@ -127,7 +136,9 @@ struct EditorView: View {
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                Task { await importFiles(urls) }
+                let asOverlay = importAsOverlay
+                importAsOverlay = false
+                enqueueImport { await importFiles(urls, asOverlay: asOverlay) }
             case .failure(let error):
                 importAsOverlay = false
                 if (error as NSError).code != CocoaError.Code.userCancelled.rawValue {
@@ -215,12 +226,15 @@ struct EditorView: View {
     @State private var previewCurrentRotation = 0.0
     @State private var previewGuideX = false
     @State private var previewGuideY = false
+    @State private var previewMagnifyActive = false
+    @State private var previewRotateActive = false
 
     private enum PreviewHit: Equatable { case overlay(UUID), clip(UUID) }
     /// Topmost item under a normalized canvas point at the playhead:
     /// overlays (last drawn on top), then PiP clips, then the selected
     /// main clip (so a selected main clip can be reframed by drag).
-    private func previewHit(at point: CGPoint) -> PreviewHit? {
+    private func previewHit(at point: CGPoint,
+                            includeMainFallback: Bool = true) -> PreviewHit? {
         let size = store.project.ratio.size
         let aspect = Double(size.w) / Double(size.h)
         for o in store.project.overlays.reversed()
@@ -242,6 +256,7 @@ struct EditorView: View {
                 return .clip(c.id)
             }
         }
+        guard includeMainFallback else { return nil }
         if let id = store.selectedClipID,
            let idx = store.project.clips.firstIndex(where: { $0.id == id }),
            store.playhead >= store.project.clipStart(idx),
@@ -442,7 +457,12 @@ struct EditorView: View {
                                 y: (value.location.y - originY) / h)
                             if point.x >= 0, point.x <= 1,
                                point.y >= 0, point.y <= 1,
-                               let hit = previewHit(at: point) {
+                               // Main-clip fallback is drag-only:
+                               // with it, tapping the preview after
+                               // selecting a clip always opened Edit
+                               // and play/pause was unreachable.
+                               let hit = previewHit(at: point,
+                                                    includeMainFallback: false) {
                                 let already = (store.selectedOverlayID != nil
                                     && hit == .overlay(store.selectedOverlayID!))
                                     || (store.selectedClipID != nil
@@ -467,6 +487,10 @@ struct EditorView: View {
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
+                        // A pinch starting mid-drag re-began the
+                        // gesture and reset the drag snapshot.
+                        guard !previewDragMoved else { return }
+                        previewMagnifyActive = true
                         if previewPinchOrigin == nil {
                             guard let hit = store.selectedOverlayID
                                     .map(PreviewHit.overlay)
@@ -489,11 +513,19 @@ struct EditorView: View {
                                      scale: origin.scale * Double(value),
                                      rotation: previewCurrentRotation)
                     }
-                    .onEnded { _ in previewEnd() }
+                    .onEnded { _ in
+                        // Lifting one finger must not end the
+                        // surviving rotate gesture (it re-origined
+                        // and double-counted).
+                        previewMagnifyActive = false
+                        if !previewRotateActive { previewEnd() }
+                    }
             , including: store.project.clips.isEmpty ? .none : .all)
             .simultaneousGesture(
                 RotationGesture()
                     .onChanged { angle in
+                        guard !previewDragMoved else { return }
+                        previewRotateActive = true
                         if previewPinchOrigin == nil {
                             guard let hit = store.selectedOverlayID
                                     .map(PreviewHit.overlay)
@@ -517,7 +549,10 @@ struct EditorView: View {
                                      rotation: origin.rotation
                                          + angle.degrees)
                     }
-                    .onEnded { _ in previewEnd() }
+                    .onEnded { _ in
+                        previewRotateActive = false
+                        if !previewMagnifyActive { previewEnd() }
+                    }
             , including: store.project.clips.isEmpty ? .none : .all)
         }
         .frame(height: 300)
@@ -544,7 +579,7 @@ struct EditorView: View {
             Button {
                 store.addBeat()
             } label: { Image(systemName: "metronome") }
-            .accessibilityLabel("Add beat marker")
+            .accessibilityLabel("Toggle beat marker")
             Spacer()
             Text(transportTimeText(store.project.duration))
                 .font(.caption.monospacedDigit()).foregroundColor(CapTheme.textDim)
@@ -570,6 +605,8 @@ struct EditorView: View {
     // opens its tools, dragging a selected item moves/reorders it,
     // white edge handles on the selected item trim it.
     @State private var dragOrigin: Double? = nil
+    @State private var timelineDragVertical = false
+    @State private var dragStartWidth = 0.0
     @State private var zoomOrigin: Double? = nil
     @State private var selectedAudioVoice: Bool? = nil  // nil none, false music, true voice
     @State private var selectedAudioClipID: UUID? = nil  // stacked extra audio
@@ -601,17 +638,41 @@ struct EditorView: View {
     private var timeline: some View {
         GeometryReader { geo in
             let centerX = geo.size.width / 2
-            ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ruler
-                    clipRow
-                    overlayRow
-                    audioRow
+            // Many overlay/audio lanes overflow the fixed space
+            // between transport and tool row; the rows scroll
+            // vertically then (playhead/zoom stay fixed), and
+            // stay put when everything already fits.
+            let overlayItems = store.project.overlayClips.map {
+                    (start: $0.startTime, end: $0.startTime + $0.duration)
+                } + store.project.overlays.map {
+                    (start: $0.start, end: $0.end)
                 }
-                .padding(.leading, centerX)
-                .padding(.trailing, centerX)
-                .padding(.top, 6)
-                .offset(x: -store.playhead * pxPerSecond)
+            let overlayLanes = (timelineLanes(overlayItems).max() ?? 0) + 1
+            let extraLanes = store.project.audioClips.isEmpty ? 0
+                : (timelineLanes(store.project.audioClips.map {
+                    (start: $0.start, end: $0.end)
+                }).max() ?? 0) + 1
+            let contentHeight = timelineContentHeight(
+                overlayLanes: overlayLanes,
+                hasMusic: store.project.music != nil,
+                hasVoice: store.project.voice != nil,
+                extraAudioLanes: extraLanes)
+            ZStack(alignment: .topLeading) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ruler
+                        clipRow
+                        overlayRow
+                        audioRow
+                    }
+                    .padding(.leading, centerX)
+                    .padding(.trailing, centerX)
+                    .padding(.top, 6)
+                    .offset(x: -store.playhead * pxPerSecond)
+                    .frame(width: geo.size.width,
+                           alignment: .topLeading)
+                }
+                .scrollDisabled(contentHeight <= geo.size.height)
             }
             .overlay(alignment: .top) {
                 // Fixed white playhead line in the center.
@@ -631,21 +692,43 @@ struct EditorView: View {
                 .padding(8)
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 4)
+            // Simultaneous so vertical lane scrolling still works;
+            // 12pt minimum lets item move/trim drags (6-8pt)
+            // claim the touch first, and a drag they claimed or
+            // a vertical-dominant drag never scrubs.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         // Pinch-zoom runs simultaneously; its drag
                         // translation used to scrub the playhead
                         // while zooming.
                         guard zoomOrigin == nil else { return }
+                        if dragOrigin == nil && !timelineDragVertical,
+                           abs(value.translation.height)
+                               > abs(value.translation.width)
+                           || reorderOrigin != nil
+                           || moveClipSnapshot != nil
+                           || moveOverlaySnapshot != nil
+                           || moveAudioSnapshot != nil
+                           || trimClipSnapshot != nil
+                           || trimOverlaySnapshot != nil
+                           || trimAudioSnapshot != nil {
+                            timelineDragVertical = true
+                        }
+                        guard !timelineDragVertical else { return }
                         if dragOrigin == nil {
                             pause()
                             dragOrigin = store.playhead
+                            dragStartWidth = Double(value.translation.width)
                         }
-                        let delta = -Double(value.translation.width) / pxPerSecond
+                        let delta = -(Double(value.translation.width)
+                                      - dragStartWidth) / pxPerSecond
                         seek(snap((dragOrigin ?? store.playhead) + delta))
                     }
-                    .onEnded { _ in dragOrigin = nil }
+                    .onEnded { _ in
+                        dragOrigin = nil
+                        timelineDragVertical = false
+                    }
             )
             .simultaneousGesture(
                 MagnificationGesture()
@@ -809,8 +892,15 @@ struct EditorView: View {
                         }
                         .onEnded { _ in reorderOrigin = nil; store.save() },
                     including: selected ? .all : .none)
-                // Transition diamond between clips (overlay, no layout width).
-                if index < store.project.clips.count - 1 {
+                // Transition diamond between clips (overlay, no layout
+                // width). Hidden while either neighbour is selected:
+                // its 26pt button sat over both trim handles at the
+                // cut, so internal edges could not be trimmed at all
+                // (Edit still offers transitions for the selected clip).
+                if index < store.project.clips.count - 1,
+                   !selected,
+                   store.selectedClipID
+                       != store.project.clips[index + 1].id {
                     Button {
                         store.selectedClipID = clip.id
                         store.selectedOverlayID = nil
@@ -834,7 +924,9 @@ struct EditorView: View {
                     .zIndex(3)
                 }
             }
-            Button { importAsOverlay = false; showPhotoPicker = true } label: {
+            Button {
+                pause(); importAsOverlay = false; showPhotoPicker = true
+            } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "plus").font(.headline)
                     Text("Add").font(.caption2)
@@ -1367,23 +1459,35 @@ struct EditorView: View {
         }
 
     // MARK: Import
-    private func importPhotos(_ items: [PhotosPickerItem]) async {
-        // Capture + clear now: a cancelled picker never calls this,
-        // and the flag must not leak into the next normal import
-        // (entry points above also clear it).
-        let asOverlay = importAsOverlay
-        importAsOverlay = false
+    /// Batches run one at a time: starting a second picker batch
+    /// while the first was still loading interleaved the clips
+    /// and pushed undo snapshots mid-batch.
+    private func enqueueImport(_ work: @escaping () async -> Void) {
+        let previous = importTask
+        importTask = Task {
+            await previous?.value
+            await work()
+        }
+    }
+    private func importPhotos(_ items: [PhotosPickerItem],
+                              asOverlay: Bool) async {
         var added = 0, failed = 0
         for item in items {
             let isImage = item.supportedContentTypes.contains { $0.conforms(to: .image) }
             var ok = false
             if !isImage, let movie = try? await item.loadTransferable(type: MovieFile.self),
                let stored = try? store.copyIntoMedia(movie.url) {
+                // One undo snapshot for the whole batch (first
+                // success only): 20 picks used to need 20 undos
+                // and flooded the 60-entry undo stack.
                 ok = asOverlay
-                    ? await store.addOverlayClip(fileName: stored, name: "Overlay", isImage: false)
+                    ? await store.addOverlayClip(fileName: stored, name: "Overlay",
+                                                 isImage: false,
+                                                 pushUndoSnapshot: added == 0)
                     : await store.addClip(fileName: stored,
                                           name: "Clip \(store.project.clips.count + 1)",
-                                          isImage: false)
+                                          isImage: false,
+                                          pushUndoSnapshot: added == 0)
                 try? FileManager.default.removeItem(at: movie.url)
             } else if isImage, let data = try? await item.loadTransferable(type: Data.self) {
                 let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
@@ -1392,10 +1496,13 @@ struct EditorView: View {
                 if (try? data.write(to: tmp)) != nil,
                    let stored = try? store.copyIntoMedia(tmp) {
                     ok = asOverlay
-                        ? await store.addOverlayClip(fileName: stored, name: "Overlay photo", isImage: true)
+                        ? await store.addOverlayClip(fileName: stored, name: "Overlay photo",
+                                                     isImage: true,
+                                                     pushUndoSnapshot: added == 0)
                         : await store.addClip(fileName: stored,
                                               name: "Photo \(store.project.clips.count + 1)",
-                                              isImage: true)
+                                              isImage: true,
+                                              pushUndoSnapshot: added == 0)
                 }
                 try? FileManager.default.removeItem(at: tmp)
             }
@@ -1405,12 +1512,12 @@ struct EditorView: View {
             store.status = added > 0
                 ? "Added \(added), \(failed) could not be imported"
                 : "Import failed — could not read that media"
+        } else if added > 1 {
+            store.status = "Added \(added) items — one undo removes the batch"
         }
         renderPreview()
     }
-    private func importFiles(_ urls: [URL]) async {
-        let asOverlay = importAsOverlay
-        importAsOverlay = false
+    private func importFiles(_ urls: [URL], asOverlay: Bool) async {
         var added = 0, failed = 0
         for url in urls {
             let ext = url.pathExtension.lowercased()
@@ -1426,13 +1533,16 @@ struct EditorView: View {
             if isAudio {
                 // Audio cannot be a PiP overlay; it goes to music.
                 ok = await store.setMusic(fileName: stored, name: name,
-                                          stackIfOccupied: true)
+                                          stackIfOccupied: true,
+                                          pushUndoSnapshot: added == 0)
             } else if asOverlay {
                 ok = await store.addOverlayClip(fileName: stored, name: name,
-                                                isImage: isImage)
+                                                isImage: isImage,
+                                                pushUndoSnapshot: added == 0)
             } else {
                 ok = await store.addClip(fileName: stored, name: name,
-                                         isImage: isImage)
+                                         isImage: isImage,
+                                         pushUndoSnapshot: added == 0)
             }
             if ok { added += 1 } else { failed += 1 }
         }
@@ -1440,6 +1550,8 @@ struct EditorView: View {
             store.status = added > 0
                 ? "Added \(added), \(failed) could not be imported"
                 : "Import failed — could not read that media"
+        } else if added > 1 {
+            store.status = "Added \(added) items — one undo removes the batch"
         }
         renderPreview()
     }

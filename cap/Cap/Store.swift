@@ -46,6 +46,25 @@ final class CapStore: ObservableObject {
 
     private var undoStack: [CapProject] = []
     private var redoStack: [CapProject] = []
+    /// Snapshot taken when a slider drag starts. Sliders wrote
+    /// straight into the project with no undo entry at all: undo
+    /// jumped past the drag reverting the previous edit too, and
+    /// redo after a drag silently overwrote it.
+    private var continuousEditSnapshot: CapProject? = nil
+    func beginContinuousEdit() {
+        if continuousEditSnapshot == nil {
+            continuousEditSnapshot = project
+        }
+    }
+    func endContinuousEdit() {
+        guard let snapshot = continuousEditSnapshot else { return }
+        continuousEditSnapshot = nil
+        guard snapshot != project else { return }
+        undoStack.append(snapshot)
+        if undoStack.count > 60 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        save()
+    }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -99,7 +118,12 @@ final class CapStore: ObservableObject {
            var p = try? JSONDecoder().decode(CapProject.self, from: data) {
             p.sanitize()
             project = p
-            lastSavedData = try? JSONEncoder().encode(p)
+            // Marking the sanitized bytes as saved left the broken
+            // on-disk form in place forever (next save() early-
+            // returned); persist the cleaned project instead.
+            lastSavedData = (try? JSONEncoder().encode(p)) == data
+                ? data : nil
+            if lastSavedData == nil { save() }
         } else {
             // Never silently overwrite an unreadable project: keep it
             // aside so the edit is recoverable.
@@ -207,11 +231,18 @@ final class CapStore: ObservableObject {
     }
     func deleteSaved(_ info: SavedProjectInfo) {
         let url = docs.appendingPathComponent(info.fileName)
+        // A legacy saved-<name>.json can still belong to the open
+        // project; checking only the id filename let auto-archive
+        // resurrect a copy the user just deleted.
+        let deletedID = (try? Data(contentsOf: url)).flatMap {
+            try? JSONDecoder().decode(CapProject.self, from: $0)
+        }?.id
         try? FileManager.default.removeItem(at: url)
         guard !FileManager.default.fileExists(atPath: url.path) else {
             status = "Could not delete \(info.name)"; return
         }
-        if info.fileName == "saved-\(project.id.uuidString).json" {
+        if deletedID == project.id
+            || info.fileName == "saved-\(project.id.uuidString).json" {
             deletedSavedID = project.id
         }
         refreshSaved()
@@ -343,18 +374,26 @@ final class CapStore: ObservableObject {
     /// without an undo snapshot per intermediate value, like the
     /// sliders.
     func mutateContinuous(_ change: (inout CapProject) -> Void) {
-        change(&project); save()
+        let before = project
+        change(&project)
+        if project != before { redoStack.removeAll() }
+        save()
     }
 
     var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } ?? project.overlayClips.first { $0.id == selectedClipID } }
     var selectedOverlay: Overlay? { project.overlays.first { $0.id == selectedOverlayID } }
     func updateClip(_ change: (inout Clip) -> Void) {
         guard let id = selectedClipID else { return }
+        let before = project
         if let i = project.clips.firstIndex(where: { $0.id == id }) {
             change(&project.clips[i])
         } else if let i = project.overlayClips.firstIndex(where: { $0.id == id }) {
             change(&project.overlayClips[i])
         } else { return }
+        if project != before { redoStack.removeAll() }
+        // Trim/speed sliders can shrink the project under the
+        // playhead, leaving it past the end.
+        playhead = min(max(playhead, 0), project.duration)
         save()
     }
     func updateClipDiscrete(_ change: (inout Clip) -> Void) {
@@ -370,6 +409,7 @@ final class CapStore: ObservableObject {
     func updateOverlay(_ change: (inout Overlay) -> Void) {
         guard let id = selectedOverlayID,
               let i = project.overlays.firstIndex(where: { $0.id == id }) else { return }
+        let beforeOverlayProject = project
         change(&project.overlays[i])
         // Keep the overlay inside the project: Start/Duration sliders
         // are independent and could schedule text past the end.
@@ -382,6 +422,7 @@ final class CapStore: ObservableObject {
                 project.overlays[i].duration,
                 max(0.1, project.duration - project.overlays[i].start))
         }
+        if project != beforeOverlayProject { redoStack.removeAll() }
         save()
     }
     func updateOverlayDiscrete(_ change: (inout Overlay) -> Void) {
@@ -401,6 +442,20 @@ final class CapStore: ObservableObject {
         try FileManager.default.copyItem(at: url, to: dest)
         return name
     }
+    /// A failed import's copied file belongs to nothing: delete
+    /// it instead of orphaning it in media/ forever (every
+    /// rejected pick used to leak a full copy). Never touches a
+    /// file the current project still references.
+    func discardUnreferencedMedia(_ fileName: String) {
+        let referenced = project.clips.contains { $0.fileName == fileName }
+            || project.overlayClips.contains { $0.fileName == fileName }
+            || project.music?.fileName == fileName
+            || project.voice?.fileName == fileName
+            || project.audioClips.contains { $0.fileName == fileName }
+        if !referenced {
+            try? FileManager.default.removeItem(at: mediaURL(fileName))
+        }
+    }
     @discardableResult
     func addClip(fileName: String, name: String, isImage: Bool,
                  pushUndoSnapshot: Bool = true) async -> Bool {
@@ -408,6 +463,7 @@ final class CapStore: ObservableObject {
         var dur = isImage ? 30.0 : 3.0
         if isImage {
             guard UIImage(contentsOfFile: mediaURL(fileName).path) != nil else {
+                discardUnreferencedMedia(fileName)
                 status = "Could not read that image"; return false
             }
         } else {
@@ -417,11 +473,13 @@ final class CapStore: ObservableObject {
             guard !asset.tracks(withMediaType: .video).isEmpty,
                   let d = try? await asset.load(.duration),
                   d.seconds.isFinite, d.seconds > 0 else {
+                discardUnreferencedMedia(fileName)
                 status = "Could not read that video"; return false
             }
             dur = d.seconds
         }
         guard generation == projectGeneration else {
+            discardUnreferencedMedia(fileName)
             status = "Import cancelled — project changed"; return false
         }
         if pushUndoSnapshot { pushUndo() }
@@ -447,10 +505,12 @@ final class CapStore: ObservableObject {
               let d = try? await asset.load(.duration),
               d.seconds.isFinite, d.seconds > 0 else {
             // Do not replace existing music with an unreadable file.
+            discardUnreferencedMedia(fileName)
             status = "Could not read that audio"; return false
         }
         let dur = d.seconds
         guard generation == projectGeneration else {
+            discardUnreferencedMedia(fileName)
             status = "Import cancelled — project changed"; return false
         }
         if pushUndoSnapshot { pushUndo() }
@@ -487,7 +547,7 @@ final class CapStore: ObservableObject {
     func splitSelected() {
         guard let clip = selectedClip,
               let idx = project.clips.firstIndex(where: { $0.id == clip.id }) else {
-            status = "Select a clip first"; return
+            status = "Select a main clip to split"; return
         }
         let start = project.clipStart(idx)
         let local = playhead - start
@@ -562,24 +622,43 @@ final class CapStore: ObservableObject {
         selectedClipID = copy.id; save(); status = "Duplicated"
     }
     func deleteSelected() {
-        guard selectedClipID != nil || selectedOverlayID != nil else {
+        // A stale selection (caption replaced/deleted under it)
+        // used to push undo, clear redo, remove nothing and still
+        // report "Deleted".
+        let clipExists = selectedClipID.map { id in
+            project.clips.contains { $0.id == id }
+                || project.overlayClips.contains { $0.id == id }
+        } ?? false
+        let overlayExists = selectedOverlayID.map { id in
+            project.overlays.contains { $0.id == id }
+        } ?? false
+        guard clipExists || overlayExists else {
+            selectedClipID = nil; selectedOverlayID = nil
             status = "Select something to delete"; return
         }
         pushUndo()
-        if let id = selectedClipID {
+        if clipExists, let id = selectedClipID {
             project.clips.removeAll { $0.id == id }
             project.overlayClips.removeAll { $0.id == id }
-            selectedClipID = nil
-        } else if let id = selectedOverlayID {
-            project.overlays.removeAll { $0.id == id }; selectedOverlayID = nil
         }
+        if overlayExists, let id = selectedOverlayID {
+            project.overlays.removeAll { $0.id == id }
+        }
+        selectedClipID = nil; selectedOverlayID = nil
+        clampAfterProjectChange()
         save(); status = "Deleted"
     }
     func moveSelectedClip(by offset: Int) {
         guard let id = selectedClipID,
-              let idx = project.clips.firstIndex(where: { $0.id == id }) else { return }
+              let idx = project.clips.firstIndex(where: { $0.id == id }) else {
+            status = "Move works on main-track clips"; return
+        }
         let target = idx + offset
-        guard project.clips.indices.contains(target) else { return }
+        guard project.clips.indices.contains(target) else {
+            status = offset < 0 ? "Already at the start"
+                                : "Already at the end"
+            return
+        }
         pushUndo()
         project.clips.swapAt(idx, target); save()
     }
@@ -620,13 +699,17 @@ final class CapStore: ObservableObject {
     func applyToAllClips(_ change: (inout Clip) -> Void) {
         guard !project.clips.isEmpty || !project.overlayClips.isEmpty
         else { status = "Add a clip first"; return }
-        pushUndo()
-        for i in project.clips.indices { change(&project.clips[i]) }
+        var copy = project
+        for i in copy.clips.indices { change(&copy.clips[i]) }
         // "All clips" includes PiP overlay clips; previously applying
         // from a selected overlay changed only the main track.
-        for i in project.overlayClips.indices {
-            change(&project.overlayClips[i])
+        for i in copy.overlayClips.indices {
+            change(&copy.overlayClips[i])
         }
+        guard copy != project else {
+            status = "Already applied to all clips"; return
+        }
+        pushUndo(); project = copy
         save(); status = "Applied to all clips"
     }
 
@@ -637,6 +720,9 @@ final class CapStore: ObservableObject {
         guard project.clips.count > 1 else {
             status = "Add another clip for a transition"; return
         }
+        guard project.clips.dropLast().contains(where: {
+            $0.transition != kind || $0.transitionDuration != duration
+        }) else { status = "Already on all cuts"; return }
         pushUndo()
         for i in project.clips.indices.dropLast() {
             project.clips[i].transition = kind
@@ -647,11 +733,13 @@ final class CapStore: ObservableObject {
     }
 
     @discardableResult
-    func addOverlayClip(fileName: String, name: String, isImage: Bool) async -> Bool {
+    func addOverlayClip(fileName: String, name: String, isImage: Bool,
+                        pushUndoSnapshot: Bool = true) async -> Bool {
         let generation = projectGeneration
         var dur = isImage ? 30.0 : 3.0
         if isImage {
             guard UIImage(contentsOfFile: mediaURL(fileName).path) != nil else {
+                discardUnreferencedMedia(fileName)
                 status = "Could not read that image"; return false
             }
         } else {
@@ -659,14 +747,16 @@ final class CapStore: ObservableObject {
             guard !asset.tracks(withMediaType: .video).isEmpty,
                   let d = try? await asset.load(.duration),
                   d.seconds.isFinite, d.seconds > 0 else {
+                discardUnreferencedMedia(fileName)
                 status = "Could not read that video"; return false
             }
             dur = d.seconds
         }
         guard generation == projectGeneration else {
+            discardUnreferencedMedia(fileName)
             status = "Import cancelled — project changed"; return false
         }
-        pushUndo()
+        if pushUndoSnapshot { pushUndo() }
         var clip = Clip(fileName: fileName, name: name, isImage: isImage, sourceDuration: dur)
         if isImage { clip.trimEnd = 3 }
         clip.startTime = min(playhead, max(0, project.duration - 0.5))
@@ -733,6 +823,7 @@ final class CapStore: ObservableObject {
             o.backgroundHex = "#000000"; o.strokeWidth = 0
             project.overlays.append(o)
         }
+        clampAfterProjectChange()
         save(); status = "\(kept.count) captions added"
     }
     /// Import an SRT/WebVTT file's text, replacing existing captions
@@ -782,6 +873,12 @@ final class CapStore: ObservableObject {
     func setKaraokeForAllCaptions(_ on: Bool) {
         guard project.overlays.contains(where: { $0.kind == .caption })
         else { status = "No captions yet"; return }
+        guard project.overlays.contains(where: {
+            $0.kind == .caption && $0.karaoke != on
+        }) else {
+            status = on ? "Karaoke already on" : "Karaoke already off"
+            return
+        }
         pushUndo()
         for i in project.overlays.indices
         where project.overlays[i].kind == .caption {
@@ -816,6 +913,7 @@ final class CapStore: ObservableObject {
         }
         pushUndo()
         project.overlays.removeAll { $0.kind == .caption }
+        clampAfterProjectChange()
         save(); status = "Captions deleted"
     }
     /// Style chip: restyle the selected text/caption if there is one,
@@ -1052,18 +1150,39 @@ final class CapStore: ObservableObject {
     }
 
     // MARK: Beats
+    /// Tap toggles: a mis-tapped beat used to be removable only by
+    /// undoing everything done since.
     func addBeat() {
-        guard !project.beats.contains(where: { abs($0 - playhead) < 0.03 })
-        else { status = "Beat already there"; return }
+        if let i = project.beats.firstIndex(where: {
+            abs($0 - playhead) < 0.03
+        }) {
+            pushUndo()
+            project.beats.remove(at: i)
+            save(); status = "Beat marker removed"
+            return
+        }
         pushUndo()
         project.beats.append(playhead); project.beats.sort()
         save(); status = "Beat marker added"
     }
+    func clearBeats() {
+        guard !project.beats.isEmpty else {
+            status = "No beats to clear"; return
+        }
+        pushUndo()
+        project.beats = []
+        save(); status = "Beats cleared"
+    }
     func generateBeats(bpm: Double) {
         guard bpm > 0, project.duration > 0 else { return }
-        pushUndo()
         let step = 60 / bpm
-        project.beats = stride(from: 0.0, through: project.duration, by: step).map { $0 }
+        let beats = stride(from: 0.0, through: project.duration,
+                           by: step).map { $0 }
+        guard beats != project.beats else {
+            status = "Beats already at \(Int(bpm)) BPM"; return
+        }
+        pushUndo()
+        project.beats = beats
         save(); status = "Beats generated at \(Int(bpm)) BPM"
     }
     /// Split every main clip at the beat markers inside it.

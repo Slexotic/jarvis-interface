@@ -186,17 +186,47 @@ func transportTimeText(_ seconds: Double) -> String {
                   total / 600, (total / 10) % 60, total % 10)
 }
 
+/// Whether a text/caption overlay exactly matches a style preset
+/// (the fields applying the preset writes). The style chips used
+/// `selected: { _ in false }`, so no chip ever showed as applied
+/// even right after tapping it.
+func textStyleMatches(_ style: TextStylePreset,
+                      _ overlay: Overlay) -> Bool {
+    (overlay.kind == .text || overlay.kind == .caption)
+        && overlay.fontName == style.fontName
+        && normalizedHexColor(overlay.colorHex) == style.colorHex
+        && normalizedHexColor(overlay.strokeHex) == style.strokeHex
+        && abs(overlay.strokeWidth - style.strokeWidth) < 0.01
+        && overlay.backgroundHex.flatMap(normalizedHexColor)
+            == style.backgroundHex
+        && overlay.animationIn == style.animationIn
+}
+
+/// A picked effect/filter at intensity 0 renders as nothing while
+/// its chip stays highlighted — the sheet must say so, and picking
+/// a new one must restore a visible amount (the AI sheet already
+/// reset intensity; Effects/Filters did not).
+func pickedAmountIsInvisible(isNone: Bool, amount: Double) -> Bool {
+    !isNone && !(amount > 0)
+}
+func restoredPickAmount(current: Double, fallback: Double) -> Double {
+    current > 0 ? current : fallback
+}
+
 /// Whether opening a tool must pause playback first. Tools that
 /// write at the playhead (Edit/Stickers transform sliders trail a
 /// trail of keyframes, Captions adds at the playhead, Speed
 /// changes the timeline under the audio player, transition and
 /// animation picks seek) or record/generate audio break under a
 /// moving playhead, and the modal sheet hides the transport.
-/// Effects/Filters/Adjust/Overlay/Canvas stay live so the preview
+/// Overlay joins them: its
+/// Text/Sticker/Shape/PiP buttons place at the playhead, so live
+/// playback landed items wherever it wandered behind the sheet.
+/// Effects/Filters/Adjust/Canvas stay live so the preview
 /// can play while they are tuned.
 func capToolPausesPlayback(_ toolName: String) -> Bool {
     switch toolName {
-    case "Edit", "Audio", "Text", "Animation", "Speed",
+    case "Edit", "Audio", "Text", "Overlay", "Animation", "Speed",
          "Keyframe", "Captions", "Stickers", "AI tools", "Project":
         return true
     default:
@@ -630,6 +660,30 @@ func timelineLanes(_ items: [(start: Double, end: Double)]) -> [Int] {
         }
     }
     return lanes
+}
+
+/// Height the timeline rows need at the current lane counts
+/// (ruler 22 + clips 62 + overlay lanes 28 + audio rows, 6pt
+/// row gaps, 6pt top padding). The editor compares this with
+/// the space it actually has: with many overlay/audio lanes
+/// the rows used to overflow past the tool row with the lower
+/// lanes unreachable, so the timeline scrolls vertically
+/// only when this exceeds the viewport.
+func timelineContentHeight(overlayLanes: Int, hasMusic: Bool,
+                           hasVoice: Bool,
+                           extraAudioLanes: Int) -> Double {
+    var audioRows: [Double] = []
+    if hasMusic { audioRows.append(26) }
+    if hasVoice { audioRows.append(26) }
+    if extraAudioLanes > 0 {
+        audioRows.append(Double(extraAudioLanes) * 30)
+    }
+    // No audio at all still shows the "Add audio" pill (~28pt).
+    let audioHeight = audioRows.isEmpty
+        ? 28
+        : audioRows.reduce(0, +) + Double(audioRows.count - 1) * 4
+    return 6 + 22 + 62 + Double(max(1, overlayLanes)) * 28
+        + audioHeight + 18
 }
 
 // MARK: - Catalogs (all free)
